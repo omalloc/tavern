@@ -53,8 +53,9 @@ func TestCollapsedForwardingObjectFlight(t *testing.T) {
 					r.Header.Set("X-Request-Idx", strconv.Itoa(idx))
 				})
 
-				require.NoError(t, err, "caller %d: request should not error", idx)
-				defer resp.Body.Close()
+				if !assert.NoError(t, err, "caller %d: request should not error", idx) {
+					return
+				}
 
 				hash := e2e.HashBody(resp)
 
@@ -120,8 +121,6 @@ func TestCollapsedForwardingObjectFlight(t *testing.T) {
 
 			require.NoError(t, err, "request %d should not error", i)
 			bodies[i] = e2e.HashBody(resp)
-
-			resp.Body.Close()
 		}
 
 		assert.Equal(t, int32(1), originCallCount.Load(),
@@ -167,9 +166,12 @@ func TestCollapsedForwardingObjectFlight(t *testing.T) {
 					t.Logf("Requesting key: %s", k)
 				})
 
-				require.NoError(t, err)
-				buf, _ := io.ReadAll(resp.Body)
+				if !assert.NoError(t, err) {
+					return
+				}
+				buf, err := io.ReadAll(resp.Body)
 				resp.Body.Close()
+				assert.NoError(t, err)
 
 				assert.Equal(t, "/of/object/"+k, string(buf), "response body should match requested key")
 			}(key)
@@ -241,8 +243,9 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 					r.Header.Set("Range", "bytes=524288-2097151")
 				})
 
-				require.NoError(t, err1, "caller %d: request should not error", idx)
-				defer resp1.Body.Close()
+				if !assert.NoError(t, err1, "caller %d: request should not error", idx) {
+					return
+				}
 
 				hashStr := e2e.HashBody(resp1)
 
@@ -425,7 +428,6 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 				}
 
 				hashes[idx] = e2e.HashBody(resp2)
-				resp2.Body.Close()
 
 				xCaches[idx] = resp2.Header.Get("X-Cache")
 			}(i, spec)

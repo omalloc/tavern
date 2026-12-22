@@ -55,7 +55,10 @@ func TestETagChange(t *testing.T) {
 			r.Header.Set("Range", fmt.Sprintf("bytes=%d-", 600000))
 		})
 
-		assert.NoError(t, err, "response should not error")
+		if !assert.NoError(t, err, "response should not error") {
+			return
+		}
+		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusPartialContent, resp.StatusCode, "response should be code 206")
 

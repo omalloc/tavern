@@ -54,10 +54,12 @@ func DiscardBody(resp *http.Response, readSpeedKbps int) int {
 	return int(n)
 }
 
+// HashBody consumes and closes the response body.
 func HashBody(resp *http.Response) string {
 	if resp == nil || resp.Body == nil {
 		return ""
 	}
+	defer resp.Body.Close()
 
 	h := md5.New()
 	_, _ = io.Copy(h, resp.Body)

@@ -134,7 +134,10 @@ func TestRangeOffsetOverflow(t *testing.T) {
 			r.Header.Set("X-Request-ID", t.Name())
 		})
 
-		assert.NoError(t, err, "response should not error")
+		if !assert.NoError(t, err, "response should not error") {
+			return
+		}
+		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusRequestedRangeNotSatisfiable, resp.StatusCode, "response should be code 416")
 	})

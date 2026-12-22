@@ -51,6 +51,7 @@ func TestLastModified(t *testing.T) {
 
 			assert.Equal(t, n, rr.Length(), "copy bytes should be equal to range length")
 		}))
+		defer case1.Close()
 
 		rr := xhttp.NewRequestRange(0, 32767)
 

@@ -34,8 +34,6 @@ type E2E struct {
 	ts         *httptest.Server
 	cs         *http.Client
 	req        *http.Request
-	resp       *http.Response
-	err        error
 }
 
 func New(caseUrl string, srcHandler http.HandlerFunc) *E2E {
@@ -84,6 +82,7 @@ func New(caseUrl string, srcHandler http.HandlerFunc) *E2E {
 	return e
 }
 
+// Do can run concurrently. Each caller owns its response body and must close it.
 func (e *E2E) Do(rewrite func(r *http.Request)) (*http.Response, error) {
 	// wait for a while to let the server ready
 	time.Sleep(time.Millisecond * 100)
@@ -106,8 +105,6 @@ func (e *E2E) Do(rewrite func(r *http.Request)) (*http.Response, error) {
 	}
 
 	resp, err := e.cs.Do(nr)
-	e.resp = resp
-	e.err = err
 
 	// PURGE 不打印响应
 	if dump.Load() && method != "PURGE" {
@@ -122,9 +119,6 @@ func (e *E2E) Do(rewrite func(r *http.Request)) (*http.Response, error) {
 
 func (e *E2E) Close() {
 	e.ts.Close()
-	if e.resp != nil && e.resp.Body != nil {
-		_ = e.resp.Body.Close()
-	}
 }
 
 func SetLocalAddr(addr string) {
@@ -175,9 +169,11 @@ func DumpResp(resp *http.Response) {
 }
 
 func PurgeMethod(t *testing.T, url string, dir bool) {
-	resp, err := New(url, func(w http.ResponseWriter, r *http.Request) {
+	source := New(url, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-	}).Do(func(r *http.Request) {
+	})
+	defer source.Close()
+	resp, err := source.Do(func(r *http.Request) {
 		r.Method = "PURGE"
 		r.Header.Set("Purge-Type", "file,hard")
 		if dir {
@@ -185,7 +181,10 @@ func PurgeMethod(t *testing.T, url string, dir bool) {
 		}
 	})
 
-	assert.NoError(t, err, "purge should not error")
+	if !assert.NoError(t, err, "purge should not error") {
+		return
+	}
+	defer resp.Body.Close()
 
 	assert.Contains(t, []int{http.StatusOK, http.StatusNotFound}, resp.StatusCode, "PURGE should be 404 or 200")
 
