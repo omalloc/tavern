@@ -25,9 +25,9 @@ type globalBucketOption struct {
 
 // implements storage.Bucket map.
 var bucketMap = map[string]func(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error){
-	"empty":  empty.New,
-	"native": disk.New,   // disk is an alias of native
-	"memory": memory.New, // in-memory disk. restart as lost. @ storage.TypeInMemory
+	storage.TypeEmpty: empty.New,
+	"native":          disk.New,   // disk is an alias of native
+	"memory":          memory.New, // in-memory disk. restart as lost. @ storage.TypeInMemory
 }
 
 func NewBucket(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {

@@ -12,6 +12,7 @@ import (
 var ErrKeyNotFound = errors.New("key not found")
 
 const (
+	TypeEmpty    = "empty"
 	TypeInMemory = "memory"
 	TypeNormal   = "normal" // normal, warm 同一个
 	TypeWarm     = "warm"   // normal, warm 同一个

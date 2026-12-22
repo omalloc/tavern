@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/omalloc/tavern/api/defined/v1/storage"
@@ -22,7 +23,7 @@ import (
 var _ storage.Storage = (*nativeStorage)(nil)
 
 type nativeStorage struct {
-	closed bool
+	closed atomic.Bool
 	mu     sync.Mutex
 	log    *log.Helper
 
@@ -45,9 +46,7 @@ func New(config *conf.Storage, logger log.Logger) (storage.Storage, error) {
 
 	nopBucket, _ := empty.New(&storage.BucketConfig{}, sharedkv.NewEmpty())
 	n := &nativeStorage{
-		closed: false,
-		mu:     sync.Mutex{},
-		log:    log.NewHelper(logger),
+		log: log.NewHelper(logger),
 
 		selector:     selector.New([]storage.Bucket{}, config.SelectionPolicy),
 		sharedkv:     sharedkv.NewMemSharedKV(),
@@ -134,8 +133,10 @@ func (n *nativeStorage) reinit(config *conf.Storage) error {
 
 // Select implements storage.Selector.
 func (n *nativeStorage) Select(ctx context.Context, id *object.ID) storage.Bucket {
-	bucket := n.selector.Select(ctx, id)
-	return bucket
+	if n.closed.Load() {
+		return n.nopBucket
+	}
+	return n.selector.Select(ctx, id)
 }
 
 // Rebuild implements storage.Selector.
@@ -150,6 +151,9 @@ func (n *nativeStorage) Buckets() []storage.Bucket {
 
 // PURGE implements storage.Storage.
 func (n *nativeStorage) PURGE(storeUrl string, typ storage.PurgeControl) error {
+	if n.closed.Load() {
+		return os.ErrClosed
+	}
 	// Directory prefix purge
 	if typ.Dir {
 		// For mark-expired on dir, skip sharedkv hits and fallback to full scan below.
@@ -246,6 +250,11 @@ func (n *nativeStorage) SharedKV() storage.SharedKV {
 
 // Close implements storage.Storage.
 func (n *nativeStorage) Close() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed.Swap(true) {
+		return nil
+	}
 	var errs []error
 	// close all buckets
 	for _, bucket := range n.warmlBucket {

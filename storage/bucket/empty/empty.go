@@ -105,12 +105,12 @@ func (e *emptyBucket) Weight() int {
 
 // StoreType implements storage.Bucket.
 func (e *emptyBucket) StoreType() string {
-	return "empty"
+	return storage.TypeEmpty
 }
 
 // Type implements storage.Bucket.
 func (e *emptyBucket) Type() string {
-	return "empty"
+	return storage.TypeEmpty
 }
 
 func (e *emptyBucket) Path() string {

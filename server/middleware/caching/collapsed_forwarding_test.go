@@ -228,9 +228,9 @@ func TestChunkFlight_KeyIsolation(t *testing.T) {
 	// different ranges.  Within each object the ranges are unioned, but
 	// different objects are isolated.
 	type job struct {
-		key          string
-		from, to     uint64
-		wantLen      int
+		key      string
+		from, to uint64
+		wantLen  int
 	}
 	jobs := []job{
 		{"obj1", 0, 1048575, 1048576},

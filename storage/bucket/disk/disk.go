@@ -26,6 +26,7 @@ import (
 	"github.com/omalloc/tavern/pkg/algorithm/lru"
 	"github.com/omalloc/tavern/pkg/iobuf"
 	"github.com/omalloc/tavern/storage/indexdb"
+	"github.com/omalloc/tavern/storage/internal/lifecycle"
 )
 
 var _ storage.Bucket = (*diskBucket)(nil)
@@ -47,6 +48,7 @@ type diskBucket struct {
 	promMu           sync.Mutex
 	promoting        map[object.IDHash]bool
 	workers          sync.WaitGroup
+	writes           lifecycle.Gate
 	cache            *lru.Cache[object.IDHash, storage.Mark]
 	fileFlag         int
 	fileMode         fs.FileMode
@@ -511,19 +513,41 @@ func (d *diskBucket) TopK(k int) []string {
 	return ret
 }
 
+// A chunk must finish its rename before the next process opens the index.
+type pendingChunk struct {
+	io.WriteCloser
+	writes *lifecycle.Gate
+	once   sync.Once
+}
+
+var _ io.WriteCloser = (*pendingChunk)(nil)
+
+func (w *pendingChunk) Close() (err error) {
+	w.once.Do(func() {
+		defer w.writes.End()
+		err = w.WriteCloser.Close()
+	})
+	return err
+}
+
 func (d *diskBucket) WriteChunkFile(ctx context.Context, id *object.ID, index uint32) (io.WriteCloser, string, error) {
+	if !d.writes.Begin() {
+		return nil, "", os.ErrClosed
+	}
 	wpath := id.WPathSlice(d.path, index)
 	_ = os.MkdirAll(filepath.Dir(wpath), d.fileMode)
 
 	tmpPath := wpath + time.Now().Format(".tmp20060102150405")
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_RDWR, d.fileMode)
 	if err != nil {
+		d.writes.End()
 		return nil, wpath, fmt.Errorf("bucket open-file chunk[%d] failed err %w", index, err)
 	}
 
-	return iobuf.ChunkWriterCloser(f, func() error {
+	writer := iobuf.ChunkWriterCloser(f, func() error {
 		return os.Rename(tmpPath, wpath)
-	}), wpath, nil
+	})
+	return &pendingChunk{WriteCloser: writer, writes: &d.writes}, wpath, nil
 }
 
 func (d *diskBucket) ReadChunkFile(ctx context.Context, id *object.ID, index uint32) (storage.File, string, error) {
@@ -606,7 +630,7 @@ func (d *diskBucket) Close() error {
 	d.migration = nil
 	d.promMu.Unlock()
 	d.workers.Wait()
-	return d.indexdb.Close()
+	return d.writes.Close(d.indexdb.Close)
 }
 
 func (d *diskBucket) initWorkdir() {

@@ -1,9 +1,11 @@
 package caching
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -109,7 +111,11 @@ func (pc *ProcessorChain) preCacheProcessor(proxyClient proxy.Proxy, store stora
 	caching.bucket = bucket
 
 	// lookup cache with cache-key
-	md, _ := bucket.Lookup(req.Context(), objectID)
+	md, err := bucket.Lookup(req.Context(), objectID)
+	if bucket.Type() == storage.TypeEmpty || errors.Is(err, os.ErrClosed) {
+		caching.cacheStatus = storage.BYPASS
+		return caching, nil
+	}
 
 	// TODO: object pool for Caching struct
 

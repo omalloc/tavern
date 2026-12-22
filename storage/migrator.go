@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/omalloc/tavern/api/defined/v1/storage"
@@ -21,7 +22,7 @@ import (
 var _ storage.Migrator = (*migratorStorage)(nil)
 
 type migratorStorage struct {
-	closed bool
+	closed atomic.Bool
 	mu     sync.Mutex
 	log    *log.Helper
 
@@ -40,9 +41,7 @@ func NewMigrator(config *conf.Storage, logger log.Logger) (storage.Migrator, err
 	nopBucket, _ := empty.New(&storage.BucketConfig{}, sharedkv.NewEmpty())
 
 	m := &migratorStorage{
-		closed: false,
-		mu:     sync.Mutex{},
-		log:    log.NewHelper(logger),
+		log: log.NewHelper(logger),
 
 		warmSelector: nil,
 		hotSelector:  nil,
@@ -167,6 +166,9 @@ func (m *migratorStorage) reinit(config *conf.Storage) error {
 
 // Select implements [storage.Migrator].
 func (m *migratorStorage) Select(ctx context.Context, id *object.ID) storage.Bucket {
+	if m.closed.Load() {
+		return m.nopBucket
+	}
 	// find bucket: Hot → Warm → Cold
 	return m.chainSelector(ctx, id,
 		m.hotSelector,
@@ -218,6 +220,9 @@ func (m *migratorStorage) Promote(ctx context.Context, id *object.ID, src storag
 }
 
 func (m *migratorStorage) SelectLayer(ctx context.Context, id *object.ID, layer string) storage.Bucket {
+	if m.closed.Load() {
+		return nil
+	}
 	switch layer {
 	case storage.TypeHot:
 		if m.hotSelector != nil {
@@ -262,6 +267,9 @@ func (m *migratorStorage) Buckets() []storage.Bucket {
 
 // PURGE implements [storage.Migrator].
 func (m *migratorStorage) PURGE(storeUrl string, typ storage.PurgeControl) error {
+	if m.closed.Load() {
+		return os.ErrClosed
+	}
 	// Directory prefix purge
 	if typ.Dir {
 		// For mark-expired on dir, skip sharedkv hits and fallback to full scan below.
@@ -364,6 +372,11 @@ func (m *migratorStorage) SharedKV() storage.SharedKV {
 
 // Close implements [storage.Migrator].
 func (m *migratorStorage) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed.Swap(true) {
+		return nil
+	}
 	var errs []error
 	// close all buckets
 	for _, bucket := range m.warmBucket {

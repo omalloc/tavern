@@ -3,7 +3,7 @@ package pebble
 import (
 	"context"
 	"errors"
-	"sync"
+	"os"
 	"time"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -14,6 +14,7 @@ import (
 	"github.com/omalloc/tavern/contrib/log"
 	"github.com/omalloc/tavern/pkg/encoding"
 	"github.com/omalloc/tavern/storage/indexdb"
+	"github.com/omalloc/tavern/storage/internal/lifecycle"
 )
 
 var _ storage.IndexDB = (*PebbleDB)(nil)
@@ -23,7 +24,7 @@ type PebbleDB struct {
 	db            *pebble.DB
 	writeMode     *pebble.WriteOptions
 	skipErrRecord bool
-	closed        sync.Once
+	gate          lifecycle.Gate
 }
 
 func init() {
@@ -32,6 +33,10 @@ func init() {
 
 // Get implements storage.IndexDB.
 func (p *PebbleDB) Get(ctx context.Context, key []byte) (*object.Metadata, error) {
+	if !p.gate.Begin() {
+		return nil, os.ErrClosed
+	}
+	defer p.gate.End()
 	buf, closer, err := p.db.Get(key)
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
@@ -48,6 +53,10 @@ func (p *PebbleDB) Get(ctx context.Context, key []byte) (*object.Metadata, error
 
 // Set implements storage.IndexDB.
 func (p *PebbleDB) Set(ctx context.Context, key []byte, val *object.Metadata) error {
+	if !p.gate.Begin() {
+		return os.ErrClosed
+	}
+	defer p.gate.End()
 	buf, err := p.codec.Marshal(val)
 	if err != nil {
 		return err
@@ -58,6 +67,10 @@ func (p *PebbleDB) Set(ctx context.Context, key []byte, val *object.Metadata) er
 
 // Iterate implements storage.IndexDB.
 func (p *PebbleDB) Iterate(ctx context.Context, prefix []byte, f storage.IterateFunc) error {
+	if !p.gate.Begin() {
+		return os.ErrClosed
+	}
+	defer p.gate.End()
 	iter, err := p.db.NewIter(&pebble.IterOptions{})
 	if err != nil {
 		return err
@@ -98,11 +111,19 @@ func (p *PebbleDB) Iterate(ctx context.Context, prefix []byte, f storage.Iterate
 
 // Delete implements storage.IndexDB.
 func (p *PebbleDB) Delete(ctx context.Context, key []byte) error {
+	if !p.gate.Begin() {
+		return os.ErrClosed
+	}
+	defer p.gate.End()
 	return p.db.Delete(key, p.writeMode)
 }
 
 // Exist implements storage.IndexDB.
 func (p *PebbleDB) Exist(ctx context.Context, key []byte) bool {
+	if !p.gate.Begin() {
+		return false
+	}
+	defer p.gate.End()
 	_, closer, err := p.db.Get(key)
 	if err != nil {
 		return false
@@ -118,13 +139,10 @@ func (p *PebbleDB) Expired(ctx context.Context, f storage.IterateFunc) error {
 
 // Close implements storage.IndexDB.
 func (p *PebbleDB) Close() error {
-	var err error
-	p.closed.Do(func() {
+	return p.gate.Close(func() error {
 		_ = p.db.Flush()
-		// force flush data to disk
-		err = p.db.Close()
+		return p.db.Close()
 	})
-	return err
 }
 
 // GC implements storage.IndexDB.
@@ -188,6 +206,5 @@ func New(path string, option storage.Option) (storage.IndexDB, error) {
 		db:            pdb,
 		writeMode:     writeMode, // 是否异步写操作
 		skipErrRecord: true,
-		closed:        sync.Once{},
 	}, nil
 }

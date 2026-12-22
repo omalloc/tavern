@@ -2,6 +2,7 @@ package caching
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/omalloc/tavern/internal/protocol"
 	"github.com/omalloc/tavern/pkg/iobuf"
 	"github.com/omalloc/tavern/pkg/iobuf/ioindexes"
+	"github.com/omalloc/tavern/pkg/traces"
 	xhttp "github.com/omalloc/tavern/pkg/x/http"
 	"github.com/omalloc/tavern/proxy"
 	"github.com/omalloc/tavern/server/middleware"
@@ -139,28 +141,24 @@ func Middleware(c *configv1.Middleware) (middleware.Middleware, func(), error) {
 			// Wire up chunk-level collapsed forwarding.
 			caching.chunkFlight = chunkFlight
 
-			// Increment cacheRequestTotal on every response path (BYPASS,
-			// HIT, MISS-collapsed, MISS-direct).  Placed as a defer so it
-			// fires after cacheStatus is finalized.
-			defer func() {
-				cacheRequestTotal.WithLabelValues(caching.cacheStatus.String(), caching.bucket.StoreType()).Inc()
-			}()
-
-			// err to BYPASS caching
-			if err != nil {
-				caching.log.Warnf("Precache processor failed: %v BYPASS", err)
-				caching.cacheStatus = storage.BYPASS
-				resp, err = caching.doProxy(req, false) // do reverse proxy
+			// During an upgrade the empty bucket must never start a cache writer.
+			if err != nil || caching.cacheStatus == storage.BYPASS {
 				if err != nil {
-					return nil, err
+					caching.log.Warnf("Precache processor failed: %v BYPASS", err)
 				}
-
+				cacheRequestTotal.WithLabelValues(BYPASS, storage.TypeEmpty).Inc()
+				traces.FromContext(req.Context()).CacheStatus = BYPASS
+				resp, err = proxyClient.Do(cloneRequest(req), false, time.Millisecond)
 				if resp != nil {
-					// set cache-staus header BYPASS
+					xhttp.RemoveHopByHopHeaders(resp.Header)
 					resp.Header.Set(protocol.ProtocolCacheStatusKey, BYPASS)
 				}
 				return
 			}
+
+			defer func() {
+				cacheRequestTotal.WithLabelValues(caching.cacheStatus.String(), caching.bucket.StoreType()).Inc()
+			}()
 
 			// cache HIT
 			if caching.hit {
@@ -541,6 +539,9 @@ func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuc
 		}
 
 		f, wpath, err := c.bucket.WriteChunkFile(c.req.Context(), c.id, index)
+		if errors.Is(err, os.ErrClosed) {
+			return nil
+		}
 		if err != nil {
 			cacheChunkWriteTotal.With(prometheus.Labels{"result": "failed", "store_type": c.bucket.StoreType()}).Inc()
 			return err
@@ -584,6 +585,9 @@ func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuc
 		c.log.Debugf("flushBuffer wpath=%s isChunked=%t fileChunk=%d/%d", wpath, chunked, index+1, endPart)
 
 		if nn, err1 := f.Write(buf); err1 != nil || nn != len(buf) {
+			if errors.Is(err1, os.ErrClosed) {
+				return nil
+			}
 			cacheChunkWriteTotal.With(prometheus.Labels{"result": "failed", "store_type": c.bucket.StoreType()}).Inc()
 			return fmt.Errorf("writeBuffer wpath[%s] chunk[%d] failed nn[%d] want[%d] err %v", wpath, index+1, nn, len(buf), err1)
 		}

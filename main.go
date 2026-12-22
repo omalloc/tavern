@@ -189,6 +189,7 @@ func newApp(bc *conf.Bootstrap, logger log.Logger) (*kratos.App, error) {
 
 			if err := flip.Upgrade(); err != nil {
 				log.Errorf("failed to grace upgrade: %s", err)
+				continue
 			}
 
 			log.Infof("tavern upgrade success. cost %s", time.Since(now))

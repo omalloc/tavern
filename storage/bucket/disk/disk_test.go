@@ -3,6 +3,7 @@ package disk_test
 import (
 	"context"
 	"net/http"
+	"os"
 	"path"
 	"testing"
 	"time"
@@ -44,6 +45,36 @@ func TestMissKey(t *testing.T) {
 	assert.ErrorIs(t, err, storagev1.ErrKeyNotFound)
 
 	assert.Nil(t, md)
+}
+
+func TestCloseWaitsForChunk(t *testing.T) {
+	bucket := newTestBucket(t, t.TempDir())
+	id := object.NewID("http://example.com/file")
+	w, path, err := bucket.WriteChunkFile(t.Context(), id, 0)
+	require.NoError(t, err)
+	defer w.Close()
+	_, err = w.Write([]byte("complete"))
+	require.NoError(t, err)
+
+	closed := make(chan error, 1)
+	go func() { closed <- bucket.Close() }()
+	require.Eventually(t, func() bool {
+		next, _, err := bucket.WriteChunkFile(t.Context(), id, 1)
+		if next != nil {
+			_ = next.Close()
+		}
+		return err == os.ErrClosed
+	}, time.Second, time.Millisecond)
+	select {
+	case <-closed:
+		t.Fatal("index closed before the pending chunk finished")
+	default:
+	}
+	require.NoError(t, w.Close())
+	require.NoError(t, <-closed)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "complete", string(data))
 }
 
 func TestHitKey(t *testing.T) {

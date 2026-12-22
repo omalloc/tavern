@@ -1,31 +1,33 @@
 package sharedkv
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
-	"sync"
+	"os"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/omalloc/tavern/api/defined/v1/storage"
+	"github.com/omalloc/tavern/storage/internal/lifecycle"
 )
 
 var _ storage.SharedKV = (*noneSharedKV)(nil)
 
 type noneSharedKV struct {
-	db     *pebble.DB
-	closed sync.Once
+	db   *pebble.DB
+	gate lifecycle.Gate
 }
 
 func (r *noneSharedKV) Close() error {
-	var err error
-	r.closed.Do(func() {
-		err = r.db.Close()
-	})
-	return err
+	return r.gate.Close(r.db.Close)
 }
 
 func (r *noneSharedKV) Get(_ context.Context, key []byte) ([]byte, error) {
+	if !r.gate.Begin() {
+		return nil, os.ErrClosed
+	}
+	defer r.gate.End()
 	val, c, err := r.db.Get(key)
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
@@ -36,14 +38,22 @@ func (r *noneSharedKV) Get(_ context.Context, key []byte) ([]byte, error) {
 
 	defer func() { _ = c.Close() }()
 
-	return val, nil
+	return bytes.Clone(val), nil
 }
 
 func (r *noneSharedKV) Set(_ context.Context, key []byte, val []byte) error {
+	if !r.gate.Begin() {
+		return os.ErrClosed
+	}
+	defer r.gate.End()
 	return r.db.Set(key, val, pebble.NoSync)
 }
 
 func (r *noneSharedKV) Incr(_ context.Context, key []byte, delta uint32) (uint32, error) {
+	if !r.gate.Begin() {
+		return 0, os.ErrClosed
+	}
+	defer r.gate.End()
 	batch := r.db.NewIndexedBatch()
 	defer func() { _ = batch.Close() }()
 
@@ -75,6 +85,10 @@ func (r *noneSharedKV) Incr(_ context.Context, key []byte, delta uint32) (uint32
 }
 
 func (r *noneSharedKV) Decr(_ context.Context, key []byte, delta uint32) (uint32, error) {
+	if !r.gate.Begin() {
+		return 0, os.ErrClosed
+	}
+	defer r.gate.End()
 	batch := r.db.NewIndexedBatch()
 	defer func() { _ = batch.Close() }()
 
@@ -110,6 +124,10 @@ func (r *noneSharedKV) Decr(_ context.Context, key []byte, delta uint32) (uint32
 }
 
 func (r *noneSharedKV) GetCounter(_ context.Context, key []byte) (uint32, error) {
+	if !r.gate.Begin() {
+		return 0, os.ErrClosed
+	}
+	defer r.gate.End()
 	val, closer, err := r.db.Get(key)
 	if err != nil {
 		return 0, err
@@ -120,10 +138,18 @@ func (r *noneSharedKV) GetCounter(_ context.Context, key []byte) (uint32, error)
 }
 
 func (r *noneSharedKV) Delete(_ context.Context, key []byte) error {
+	if !r.gate.Begin() {
+		return os.ErrClosed
+	}
+	defer r.gate.End()
 	return r.db.Delete(key, pebble.NoSync)
 }
 
 func (r *noneSharedKV) DropPrefix(ctx context.Context, prefix []byte) error {
+	if !r.gate.Begin() {
+		return os.ErrClosed
+	}
+	defer r.gate.End()
 	end := make([]byte, len(prefix))
 	copy(end, prefix)
 	end[len(end)-1]++
@@ -132,6 +158,10 @@ func (r *noneSharedKV) DropPrefix(ctx context.Context, prefix []byte) error {
 }
 
 func (r *noneSharedKV) Iterate(ctx context.Context, f func(key []byte, val []byte) error) error {
+	if !r.gate.Begin() {
+		return os.ErrClosed
+	}
+	defer r.gate.End()
 	iter, err := r.db.NewIterWithContext(ctx, &pebble.IterOptions{})
 	if err != nil {
 		return err
@@ -153,6 +183,10 @@ func (r *noneSharedKV) Iterate(ctx context.Context, f func(key []byte, val []byt
 }
 
 func (r *noneSharedKV) IteratePrefix(ctx context.Context, prefix []byte, f func(key []byte, val []byte) error) error {
+	if !r.gate.Begin() {
+		return os.ErrClosed
+	}
+	defer r.gate.End()
 	iter, err := r.db.NewIterWithContext(ctx, &pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: keyUpperBound(prefix),
@@ -194,9 +228,5 @@ func newNoneKV(storePath string, opts *pebble.Options) (storage.SharedKV, error)
 		return nil, err
 	}
 
-	r := &noneSharedKV{
-		db:     db,
-		closed: sync.Once{},
-	}
-	return r, nil
+	return &noneSharedKV{db: db}, nil
 }

@@ -3,8 +3,12 @@ package storage_test
 import (
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/omalloc/tavern/api/defined/v1/storage"
 	"github.com/omalloc/tavern/api/defined/v1/storage/object"
@@ -14,6 +18,59 @@ import (
 	_ "github.com/omalloc/tavern/storage/bucket/disk"
 	_ "github.com/omalloc/tavern/storage/indexdb/pebble"
 )
+
+func TestCloseSwitchesToEmptyBucket(t *testing.T) {
+	for _, mode := range []string{"native", "diraware", "migration"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			s, err := storage.New(&conf.Storage{
+				Driver: "native", DBType: "pebble", DBPath: ".indexdb",
+				DirAware:  &conf.DirAware{Enabled: mode == "diraware", StorePath: t.TempDir()},
+				Migration: &conf.Migration{Enabled: mode == "migration"},
+				Buckets:   []*conf.Bucket{{Path: t.TempDir(), Type: storagev1.TypeWarm}},
+			}, log.DefaultLogger)
+			require.NoError(t, err)
+			id := object.NewID("http://example.com/file")
+			old := s.Select(ctx, id)
+			md := &object.Metadata{ID: id}
+			require.NoError(t, old.Store(ctx, md))
+
+			// Keep an iterator open so the handoff can be checked during Close.
+			entered, release := make(chan struct{}), make(chan struct{})
+			iterated := make(chan error, 1)
+			go func() {
+				iterated <- old.Iterate(ctx, func(*object.Metadata) error {
+					close(entered)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+					return nil
+				})
+			}()
+			select {
+			case <-entered:
+			case err := <-iterated:
+				t.Fatalf("iterator returned without visiting the stored object: %v", err)
+			}
+			closed := make(chan error, 1)
+			go func() { closed <- s.Close() }()
+			require.Eventually(t, func() bool {
+				return s.Select(ctx, id).Type() == storagev1.TypeEmpty
+			}, time.Second, time.Millisecond)
+			close(release)
+			require.NoError(t, <-iterated)
+			require.NoError(t, <-closed)
+			_, err = s.Select(ctx, id).Lookup(ctx, id)
+			require.ErrorIs(t, err, storagev1.ErrKeyNotFound)
+			_, err = old.Lookup(ctx, id)
+			require.ErrorIs(t, err, os.ErrClosed)
+			require.ErrorIs(t, old.Store(ctx, md), os.ErrClosed)
+			require.ErrorIs(t, s.SharedKV().Set(ctx, id.Bytes(), nil), os.ErrClosed)
+			require.NoError(t, s.Close())
+		})
+	}
+}
 
 func TestSelect(t *testing.T) {
 	dir := t.TempDir()
