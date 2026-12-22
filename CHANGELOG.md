@@ -5,7 +5,68 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] (https://github.com/omalloc/tavern/compare/v1.2.0...v1.3.0) (2026-12-22)
+
+### Added
+
+- 新增 tbench 压测工具与独立测试源站 ([579c2b8](https://github.com/omalloc/tavern/commit/579c2b83106ac960a8aaea04b19bbbd921a0b86e))
+
+- 直连本机时显示磁盘 I/O 利用率并优化窄屏布局 ([e40eae0](https://github.com/omalloc/tavern/commit/e40eae066d59084d600e84b647678681cd01ff92))
+
+- 使用 Bubble Tea 展示多盘用量和可滚动的热点 URL ([7657223](https://github.com/omalloc/tavern/commit/7657223062c94bd21aaf5c96b6faf042fe85845f))
+
+- 推送主机负载、分盘用量和按需返回的热点 URL ([75318b3](https://github.com/omalloc/tavern/commit/75318b379b70fe1dade220de6bb9b191ced0cbc4))
+
+- 支持按分片容量和对象数量淘汰缓存并降级到磁盘 ([b346701](https://github.com/omalloc/tavern/commit/b346701a160d61e602db59e641ba9831d2a5d104))
+
+- enhance range parsing and handling for suffix ranges in caching middleware ([5000060](https://github.com/omalloc/tavern/commit/500006089a2d569635f8a9d9fcf82464e985401d))
+
+
+### Changed
+
+- implement Vary-aware collapsed forwarding in ObjectFlightGroup using request header fingerprinting ([c4b6f8d](https://github.com/omalloc/tavern/commit/c4b6f8df7823def12460e39da2b1ac2f84ebb86e))
+
+- implement deterministic HTTP header fingerprinting and migrate Vary data serialization to a robust JSON-based schema ([b6f9e88](https://github.com/omalloc/tavern/commit/b6f9e885f8c43f3abf594e7e3e93f7ff192cefcd))
+
+
+### Documentation
+
+- add AGENTS.md for AI guidance and update README documentation ([f14725a](https://github.com/omalloc/tavern/commit/f14725a2ba7d0430cd38eb0c8e7ff78ab3b1de90))
+
+
+### Fixed
+
+- 滚动升级时等待在途读写完成并让新请求绕过缓存 ([38df302](https://github.com/omalloc/tavern/commit/38df3024acea7e143602e394890faecc93b88523))
+
+- 使用协议常量修复回源地址参与请求合并键的测试 ([1b24bff](https://github.com/omalloc/tavern/commit/1b24bff48fd76a88abb73f701c7e5a105d3d6fd0))
+
+- 在覆盖对象大小前检测文件变化并清理旧分片 ([ef70bfb](https://github.com/omalloc/tavern/commit/ef70bfbd0a8ed734a6d388acf2f710753c7953d2))
+
+- 校验 Content-Range 并按实际返回区间裁剪补片 ([1d3dbcd](https://github.com/omalloc/tavern/commit/1d3dbcd8a975a4249c003fcb023dd8555448fb6f))
+
+- 回源失败时保留已有缓存元数据 ([aef1e75](https://github.com/omalloc/tavern/commit/aef1e7549061ffb1cd337977f238aafdf321bae4))
+
+- 写入索引时避免修改并发读取的共享响应头 ([d4d7bd7](https://github.com/omalloc/tavern/commit/d4d7bd77fecbe853efa6047c02069bad89d41e59))
+
+- 仅在显式指定关闭时跳过 ETag 和 Last-Modified 校验 ([a4179c8](https://github.com/omalloc/tavern/commit/a4179c8acb93df488aa0b5174b6046dbf5bf86b7))
+
+- 消除并发请求共享响应的竞态并回收测试资源 ([cd73299](https://github.com/omalloc/tavern/commit/cd7329957dc1e55fe8d288fef3fbcf258befd6d1))
+
+- 修复缓存索引不一致、重复迁移和资源泄漏 ([0dfdfd7](https://github.com/omalloc/tavern/commit/0dfdfd734d9f0daa2877fc2432c6679c94535ce7))
+
+- honor store-url header for cache key ([9312fa8](https://github.com/omalloc/tavern/commit/9312fa885868e5f02c4e157975af9f44b4bb38c0))
+
+- preserve full response on multi-gap range fills ([208827d](https://github.com/omalloc/tavern/commit/208827d1eca9d0391625059e00ef1f6314420eee))
+
+- allow requests over Unix sockets ([#65](https://github.com/omalloc/tavern/pull/65))
+
+- preserve opaque Vary values and bound cache locking memory ([95a8dca](https://github.com/omalloc/tavern/commit/95a8dca323643c0b7c7be665fad321d7cffe5015))
+
+- improve suffix range and open-ended range handling (issue #63) ([#64](https://github.com/omalloc/tavern/pull/64))
+
+- merge old chunks in Store method ([d14c9f0](https://github.com/omalloc/tavern/commit/d14c9f0d236130a51373fabf4119324aefbf6d52))
+
+## [1.2.0] (https://github.com/omalloc/tavern/compare/v1.1.1...v1.2.0) (2026-06-24)
 
 ### Added
 
@@ -314,7 +375,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - listen serve addr ([73da3ed](https://github.com/omalloc/tavern/commit/73da3ed631d68d4282290898705b604445d423b2))
 
-[Unreleased]: https://github.com/omalloc/tavern/compare/v1.1.1...HEAD
+[1.3.0]: https://github.com/omalloc/tavern/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/omalloc/tavern/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/omalloc/tavern/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/omalloc/tavern/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/omalloc/tavern/compare/...v1.0.0
