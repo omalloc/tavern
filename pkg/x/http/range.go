@@ -79,6 +79,9 @@ func (r *Range) String() string {
 
 // BuildRange builds the Range header value.
 func BuildHeaderRange(start, end, totalSize uint64) string {
+	if totalSize == 0 {
+		return fmt.Sprintf("bytes %d-%d/*", start, end)
+	}
 	return fmt.Sprintf("bytes %d-%d/%d", start, end, totalSize)
 }
 
@@ -89,15 +92,15 @@ type Parser interface {
 
 type ContentRange struct {
 	Start   int64
-	Length  int64
-	ObjSize uint64
+	Length  int64  // Inclusive end offset for a byte range.
+	ObjSize uint64 // Zero for a range with an unknown total (*).
 }
 
 func (cr *ContentRange) String() string {
 	if cr.Start == 0 && cr.Length == 0 {
 		return fmt.Sprintf("bytes */%d", cr.ObjSize)
 	}
-	return fmt.Sprintf("bytes %d-%d/%d", cr.Start, cr.Length, cr.ObjSize)
+	return BuildHeaderRange(uint64(cr.Start), uint64(cr.Length), cr.ObjSize)
 }
 
 type unsatisfiableParser struct{}
@@ -240,7 +243,7 @@ func ParseContentRange(header http.Header) (ContentRange, error) {
 
 	// e.g. Content-Range: "bytes 200-1000/67589"
 	parts := strings.Split(contentRange, " ")
-	if len(parts) != 2 {
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "bytes") {
 		return cr, ErrContentRangeInvalidFormat
 	}
 
@@ -254,24 +257,24 @@ func ParseContentRange(header http.Header) (ContentRange, error) {
 		return cr, ErrContentRangeInvalidFormat
 	}
 
-	_, err := fmt.Sscanf(rangeValues[0], "%d", &cr.Start)
-	if err != nil {
+	var err error
+	cr.Start, err = strconv.ParseInt(rangeValues[0], 10, 64)
+	if err != nil || cr.Start < 0 {
 		return cr, ErrContentRangeInvalidStartValue
 	}
 
-	_, err = fmt.Sscanf(rangeValues[1], "%d", &cr.Length)
-	if err != nil {
+	cr.Length, err = strconv.ParseInt(rangeValues[1], 10, 64)
+	if err != nil || cr.Length < cr.Start {
 		return cr, ErrContentRangeInvalidEndValue
 	}
 
-	_, err = fmt.Sscanf(rangeParts[1], "%d", &cr.ObjSize)
-	if err != nil {
-		cl, err1 := strconv.ParseUint(header.Get("Content-Length"), 10, 64)
-		if err1 != nil {
-			return cr, ErrContentRangeInvalidTotalValue
-		}
-		cr.ObjSize = cl
+	// Content-Length on a 206 only describes the returned part.
+	if rangeParts[1] == "*" {
 		return cr, nil
+	}
+	cr.ObjSize, err = strconv.ParseUint(rangeParts[1], 10, 64)
+	if err != nil || cr.ObjSize <= uint64(cr.Length) {
+		return cr, ErrContentRangeInvalidTotalValue
 	}
 
 	return cr, nil

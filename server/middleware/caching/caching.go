@@ -2,7 +2,6 @@ package caching
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -407,16 +406,25 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 	// code check
 	notModified := resp.StatusCode == http.StatusNotModified
 	statusOK := resp.StatusCode == http.StatusOK
+	partial := resp.StatusCode == http.StatusPartialContent
 
+	if statusOK {
+		// A full response is sized by Content-Length, even if the origin echoed a range.
+		resp.Header.Del("Content-Range")
+	}
+	if partial && resp.Header.Get("Content-Range") == "" {
+		closeBody(resp)
+		return nil, xhttp.ErrContentRangeHeaderNotFound
+	}
 	respRange, err := xhttp.ParseContentRange(resp.Header)
-	if !notModified && !statusOK && err != nil && !errors.Is(err, xhttp.ErrContentRangeHeaderNotFound) {
+	if !notModified && !statusOK && err != nil {
 		c.log.Errorf("doProxy parse upstream Content-Range header failed: %v", err)
-		return resp, err
+		closeBody(resp)
+		return nil, err
 	}
 
-	if err != nil {
-		c.noContentLen = true
-	}
+	unknownRangeSize := partial && respRange.ObjSize == 0
+	c.noContentLen = err != nil || unknownRangeSize
 
 	now := time.Now()
 	if c.md == nil {
@@ -439,7 +447,7 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 	c.md.ExpiresAt = now.Add(expiredAt).Unix()
 	c.md.RespUnix = now.Unix()
 	c.md.LastRefUnix = now.Unix()
-	c.cacheable = cacheable
+	c.cacheable = cacheable && !unknownRangeSize
 
 	// file changed.
 	if !notModified {
@@ -447,11 +455,13 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 		xhttp.RemoveHopByHopHeaders(resp.Header)
 
 		statusCode := resp.StatusCode
-		if statusCode == http.StatusPartialContent {
+		if partial {
 			statusCode = http.StatusOK
 		}
 		c.md.Code = statusCode
-		c.md.Size = respRange.ObjSize
+		if !c.noContentLen {
+			c.md.Size = respRange.ObjSize
+		}
 
 		if skipErrorCache {
 			c.cacheable = false

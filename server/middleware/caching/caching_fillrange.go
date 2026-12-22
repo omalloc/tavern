@@ -81,7 +81,7 @@ func (f *fillRange) PostRequest(c *Caching, req *http.Request, resp *http.Respon
 		c.log.Infof("parse content-range value %v", cr)
 
 		// 请求的 Range 范围超出文件大小; 中断响应
-		if cr.ObjSize < uint64(fill.rawStart) {
+		if cr.ObjSize != 0 && cr.ObjSize <= uint64(fill.rawStart) {
 			c.log.Warnf("range %s out of file-size: %d", fmt.Sprintf("bytes=%d-%d", fill.rawStart, fill.rawEnd), cr.ObjSize)
 			headers := make(http.Header)
 			xhttp.CopyHeadersWithout(headers, resp.Header, "Content-Length", "Content-Range")
@@ -95,20 +95,17 @@ func (f *fillRange) PostRequest(c *Caching, req *http.Request, resp *http.Respon
 			return nil, xhttp.NewBizError(http.StatusRequestedRangeNotSatisfiable, headers)
 		}
 
-		// 修正填充的 end 数据范围
-		// 从 Content-Range 取 ObjectSize 而不是 Content-Length
-		newEnd := (fill.newEnd - fill.newStart)
-		if newEnd > int(cr.ObjSize) {
-			fill.newEnd = fill.newStart + int(cr.ObjSize) - 1
+		// The returned interval is known even when the complete length is "*".
+		if int64(fill.rawStart) < cr.Start || int64(fill.rawStart) > cr.Length {
+			closeBody(resp)
+			return nil, xhttp.ErrContentRangeInvalidStartValue
 		}
-		if fill.rawEnd > fill.newEnd {
-			fill.rawEnd = fill.newEnd
-		}
+		end := min(fill.rawEnd, int(cr.Length))
+		resp.Body = iobuf.RangeReader(resp.Body, int(cr.Start), int(cr.Length), fill.rawStart, end)
 
-		resp.Body = iobuf.RangeReader(resp.Body, fill.newStart, fill.newEnd, fill.rawStart, fill.rawEnd)
-
-		resp.Header.Set("Content-Range", xhttp.BuildHeaderRange(uint64(fill.rawStart), uint64(fill.rawEnd), uint64(cr.ObjSize)))
-		resp.Header.Set("Content-Length", fmt.Sprintf("%d", fill.rawEnd-fill.rawStart+1))
+		resp.ContentLength = int64(end - fill.rawStart + 1)
+		resp.Header.Set("Content-Range", xhttp.BuildHeaderRange(uint64(fill.rawStart), uint64(end), cr.ObjSize))
+		resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 	return resp, nil
 }
