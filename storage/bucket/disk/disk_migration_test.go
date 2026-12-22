@@ -22,12 +22,12 @@ type MockMigration struct {
 }
 
 func (m *MockMigration) Promote(ctx context.Context, id *object.ID, src storage.Bucket) error {
-	args := m.Called(ctx, id, src)
+	args := m.Called(ctx, id, src.ID())
 	return args.Error(0)
 }
 
 func (m *MockMigration) Demote(ctx context.Context, id *object.ID, src storage.Bucket) error {
-	args := m.Called(ctx, id, src)
+	args := m.Called(ctx, id, src.ID())
 	return args.Error(0)
 }
 
@@ -53,7 +53,7 @@ func TestMigration_Promote(t *testing.T) {
 
 	b, err := disk.New(cfg, shared)
 	assert.NoError(t, err)
-	defer b.Close()
+	defer shared.Close()
 
 	mockMig := new(MockMigration)
 	_ = b.SetMigration(mockMig)
@@ -70,22 +70,17 @@ func TestMigration_Promote(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
-	mockMig.On("Promote", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	release := make(chan time.Time)
+	mockMig.On("Promote", mock.Anything, mock.Anything, mock.Anything).WaitUntil(release).Return(nil)
 
-	// Hit 1 -> Total Hits = 1 (Store doesn't count as hit in HeavyKeeper usually, but let's check implementation)
-	// In disk.go: Store call cache.Set. touch call cache.Set.
-	// touch logic: hkPromote.Add
-	// Lookup calls touch.
-
-	// Lookup 1
-	b.Touch(context.Background(), id)
-	// Lookup 2
-	b.Touch(context.Background(), id)
-
-	// Wait for async promote
-	time.Sleep(time.Second * 1)
-
-	mockMig.AssertCalled(t, "Promote", mock.Anything, mock.Anything, mock.Anything)
+	b.Touch(t.Context(), id)
+	mockMig.AssertNotCalled(t, "Promote", mock.Anything, mock.Anything, mock.Anything)
+	for range 32 {
+		b.Touch(t.Context(), id)
+	}
+	close(release)
+	assert.NoError(t, b.Close())
+	mockMig.AssertNumberOfCalls(t, "Promote", 1)
 }
 
 func TestMigration_Demote(t *testing.T) {

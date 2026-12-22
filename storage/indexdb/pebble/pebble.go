@@ -103,8 +103,12 @@ func (p *PebbleDB) Delete(ctx context.Context, key []byte) error {
 
 // Exist implements storage.IndexDB.
 func (p *PebbleDB) Exist(ctx context.Context, key []byte) bool {
-	_, _, err := p.db.Get(key)
-	return err == nil
+	_, closer, err := p.db.Get(key)
+	if err != nil {
+		return false
+	}
+	_ = closer.Close()
+	return true
 }
 
 // Expired implements storage.IndexDB.

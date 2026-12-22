@@ -331,11 +331,8 @@ func (m *memoryBucket) Migrate(ctx context.Context, id *object.ID, dest storage.
 			moveErr = err2
 			return
 		}
-		defer wf.Close()
-
-		if _, err2 = io.Copy(wf, rf); err2 != nil {
-			moveErr = err2
-		}
+		_, copyErr := io.Copy(wf, rf)
+		moveErr = errors.Join(copyErr, wf.Close())
 	})
 
 	if moveErr != nil {

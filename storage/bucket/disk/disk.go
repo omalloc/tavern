@@ -45,6 +45,8 @@ type diskBucket struct {
 	hkPromote        *heavykeeper.HeavyKeeper
 	lastPromoteReset time.Time
 	promMu           sync.Mutex
+	promoting        map[object.IDHash]bool
+	workers          sync.WaitGroup
 	cache            *lru.Cache[object.IDHash, storage.Mark]
 	fileFlag         int
 	fileMode         fs.FileMode
@@ -74,6 +76,7 @@ func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, 
 		if width < 4096 {
 			width = 4096
 		}
+		bucket.promoting = make(map[object.IDHash]bool)
 		bucket.hkPromote = heavykeeper.New(3, width, 0.9)
 		bucket.lastPromoteReset = time.Now()
 	}
@@ -98,7 +101,7 @@ func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, 
 	bucket.indexdb = db
 
 	// evict
-	go bucket.evict()
+	bucket.evict()
 
 	// load lru
 	bucket.loadLRU()
@@ -114,19 +117,16 @@ func (d *diskBucket) evict() {
 
 	clog.Debugf("start evict goroutine for %s", d.ID())
 
-	demote := func(evicted lru.Eviction[object.IDHash, storage.Mark]) error {
-		if d.migration != nil {
-			md, err := d.indexdb.Get(context.Background(), evicted.Key[:])
-			if err != nil {
-				return err
-			}
-			if md == nil || md.ID == nil {
-				return fmt.Errorf("metadata not found for demotion")
-			}
-			log.Debugf("demote %s to %s", d.storeType, md.ID.Key())
-			return d.migration.Demote(context.Background(), md.ID, d)
+	demote := func(migration storage.Migration, evicted lru.Eviction[object.IDHash, storage.Mark]) error {
+		md, err := d.indexdb.Get(context.Background(), evicted.Key[:])
+		if err != nil {
+			return err
 		}
-		return nil
+		if md == nil || md.ID == nil {
+			return fmt.Errorf("metadata not found for demotion")
+		}
+		log.Debugf("demote %s to %s", d.storeType, md.ID.Key())
+		return migration.Demote(context.Background(), md.ID, d)
 	}
 
 	discard := func(evicted lru.Eviction[object.IDHash, storage.Mark]) {
@@ -136,16 +136,18 @@ func (d *diskBucket) evict() {
 		_ = d.DiscardWithHash(context.Background(), evicted.Key)
 	}
 
-	go func() {
+	d.workers.Go(func() {
 		for {
 			select {
 			case <-d.stop:
 				return
 			case evicted := <-ch:
 				// expired cachefile Demote to other bucket
-				if d.migration != nil {
-
-					if err := demote(evicted); err != nil {
+				d.promMu.Lock()
+				migration := d.migration
+				d.promMu.Unlock()
+				if migration != nil {
+					if err := demote(migration, evicted); err != nil {
 						log.Warnf("demote failed: %v", err)
 						// fallback to discard
 						discard(evicted)
@@ -158,7 +160,7 @@ func (d *diskBucket) evict() {
 				discard(evicted)
 			}
 		}
-	}()
+	})
 }
 
 func (d *diskBucket) loadLRU() {
@@ -190,7 +192,9 @@ func (d *diskBucket) loadLRU() {
 			if meta != nil {
 				mdCount++
 				chunkCount += meta.Chunks.Count()
+				d.promMu.Lock()
 				d.cache.Set(meta.ID.Hash(), storage.NewMark(meta.LastRefUnix, meta.Refs))
+				d.promMu.Unlock()
 
 				// store service domains
 				// TODO: add Debounce incr
@@ -211,7 +215,7 @@ func (d *diskBucket) loadLRU() {
 	}
 
 	if d.asyncLoad {
-		go load(true)
+		d.workers.Go(func() { load(true) })
 	} else {
 		load(false)
 	}
@@ -267,9 +271,11 @@ func (d *diskBucket) discard(ctx context.Context, md *object.Metadata) error {
 	start := time.Now()
 	if err := d.indexdb.Delete(ctx, md.ID.Bytes()); err != nil {
 		indexdbOperationDuration.With(prometheus.Labels{"op": "delete", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
-		clog.Warnf("failed to delete metadata %s: %v", md.ID.WPath(d.path), err)
+		return err
 	}
 	indexdbOperationDuration.With(prometheus.Labels{"op": "delete", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
+	d.cache.Remove(md.ID.Hash())
+	cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
 
 	// 如果缓存为1级，则清除全部子缓存(vary)
 	if md.IsVary() && len(md.VirtualKey) > 0 {
@@ -358,10 +364,6 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	meta.Headers.Del("X-Protocol-Cache")
 	meta.Headers.Del("X-Protocol-Request-Id")
 
-	if !d.cache.Has(meta.ID.Hash()) {
-		d.cache.Set(meta.ID.Hash(), storage.NewMark(meta.LastRefUnix, meta.Refs))
-	}
-
 	start := time.Now()
 
 	// merge old chunks
@@ -378,6 +380,11 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	}
 	indexdbOperationDuration.With(prometheus.Labels{"op": "set", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
 
+	d.promMu.Lock()
+	if !d.cache.Has(meta.ID.Hash()) {
+		d.cache.Set(meta.ID.Hash(), storage.NewMark(meta.LastRefUnix, meta.Refs))
+	}
+	d.promMu.Unlock()
 	cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
 
 	// 写入域名 counter
@@ -395,6 +402,8 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 }
 
 func (d *diskBucket) touch(_ context.Context, id *object.ID) {
+	d.promMu.Lock()
+	defer d.promMu.Unlock()
 	mark := d.cache.Get(id.Hash())
 	if mark == nil {
 		return
@@ -406,31 +415,28 @@ func (d *diskBucket) touch(_ context.Context, id *object.ID) {
 	mark.SetLastAccess(time.Now().Unix())
 	mark.SetRefs(mark.Refs() + 1)
 
-	d.cache.Set(id.Hash(), *mark)
-
 	// 如果迁移开启的，则进行计算窗口期是否满足迁移配置
 	if d.hasMigration {
 		// promote check
-		d.promMu.Lock()
 		if d.opt.Migration.Promote.Window > 0 && time.Since(d.lastPromoteReset) > d.opt.Migration.Promote.Window {
 			d.hkPromote.Clear()
 			d.lastPromoteReset = time.Now()
 		}
-		d.promMu.Unlock()
-
 		d.hkPromote.Add(id.Bytes())
 		hits := d.hkPromote.Query(id.Bytes())
-		if hits >= uint32(d.opt.Migration.Promote.MinHits) {
-			go func() {
-				// check migration interface
-				if d.migration != nil {
-					if err := d.migration.Promote(context.Background(), id, d); err != nil {
-						log.Warnf("promote %s failed: %v", id.Key(), err)
-					} else {
-						cacheMigrationTotal.WithLabelValues(d.ID(), "promote").Inc()
-					}
+		migration := d.migration
+		if migration != nil && hits >= uint32(d.opt.Migration.Promote.MinHits) && !d.promoting[id.Hash()] {
+			d.promoting[id.Hash()] = true
+			d.workers.Go(func() {
+				if err := migration.Promote(context.Background(), id, d); err != nil {
+					log.Warnf("promote %s failed: %v", id.Key(), err)
+				} else {
+					cacheMigrationTotal.WithLabelValues(d.ID(), "promote").Inc()
 				}
-			}()
+				d.promMu.Lock()
+				delete(d.promoting, id.Hash())
+				d.promMu.Unlock()
+			})
 		}
 	}
 }
@@ -484,11 +490,13 @@ func (d *diskBucket) TopK(k int) []string {
 	arr := d.cache.TopK(k)
 	ret := make([]string, 0, len(arr))
 	for i := range arr {
-		mark := d.cache.Peek(arr[i])
 		md, _ := d.indexdb.Get(context.Background(), arr[i][:])
-		if md != nil {
+		d.promMu.Lock()
+		mark := d.cache.Peek(arr[i])
+		if md != nil && mark != nil {
 			ret = append(ret, fmt.Sprintf("%s@@%s@@%d", md.ID.Path(), time.Unix(int64(mark.LastAccess()), 0).Format(time.DateTime), mark.Refs()))
 		}
+		d.promMu.Unlock()
 	}
 	return ret
 }
@@ -540,11 +548,8 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 			moveErr = err2
 			return
 		}
-		defer wf.Close()
-
-		if _, err2 = io.Copy(wf, rf); err2 != nil {
-			moveErr = err2
-		}
+		_, copyErr := io.Copy(wf, rf)
+		moveErr = errors.Join(copyErr, wf.Close())
 	})
 
 	if moveErr != nil {
@@ -570,12 +575,23 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 
 // SetMigration implements storage.Bucket.
 func (d *diskBucket) SetMigration(migration storage.Migration) error {
+	d.promMu.Lock()
+	defer d.promMu.Unlock()
 	d.migration = migration
 	return nil
 }
 
 // Close implements storage.Bucket.
 func (d *diskBucket) Close() error {
+	d.promMu.Lock()
+	select {
+	case <-d.stop:
+	default:
+		close(d.stop)
+	}
+	d.migration = nil
+	d.promMu.Unlock()
+	d.workers.Wait()
 	return d.indexdb.Close()
 }
 
