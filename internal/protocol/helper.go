@@ -4,22 +4,16 @@ import "net/http"
 
 func CheckLm(h http.Header) bool {
 	v := h.Get(ProtocolCheckLm)
-	if v == "" {
-		return true
+	if v != "" && v == FlagOff {
+		return false
 	}
-	if v == FlagOn {
-		return true
-	}
-	return false
+	return true
 }
 
 func CheckEtag(h http.Header) bool {
 	v := h.Get(ProtocolCheckETag)
-	if v == "" {
-		return true
+	if v != "" && v == FlagOff {
+		return false
 	}
-	if v == FlagOn {
-		return true
-	}
-	return false
+	return true
 }
