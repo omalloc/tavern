@@ -3,15 +3,17 @@ package protocol
 
 // 与网关交互的常量定义表
 const (
-	ProtocolRequestIDKey     = "X-Request-ID"
-	ProtocolCacheStatusKey   = "X-Cache"
-	ProtocolForceStoreMemory = "X-FS-Mem"
-	ProtocolPrefetchCacheKey = "X-Prefetch"
-	ProtocolCacheTime        = "X-CacheTime"
-	InternalTraceKey         = "i-xtrace"
-	InternalStoreUrl         = "i-x-store-url"
-	InternalSwapfile         = "i-x-swapfile"
-	InternalFillRangePercent = "i-x-fp"
-	InternalCacheErrCode     = "i-x-ct-code"
-	InternalUpstreamAddr     = "i-x-ups-addr"
+	ProtocolRequestIDKey     = "X-Request-ID" // 请求 ID
+	ProtocolCacheStatusKey   = "X-Cache"      // 缓存状态
+	ProtocolForceStoreMemory = "X-FS-Mem"     // 强制内存缓存
+	ProtocolPrefetchCacheKey = "X-Prefetch"   // 缓存预取
+	ProtocolCacheTime        = "X-CacheTime"  // 指定缓存时间
+	ProtocolCheckETag        = "X-Check-Etag" // 指定检测响应 etag
+	ProtocolCheckLm          = "X-Check-Lm"   // 指定检测响应 last-modified
+	InternalTraceKey         = "i-xtrace"     // 内部指定debug跟踪头
+	InternalStoreUrl         = "i-xstore-url" // 内部指定 CacheKey
+	InternalSwapfile         = "i-xswapfile"  // 内部指定展示缓存文件物理路径
+	InternalFillRangePercent = "i-xfp"        // 内部指定 range 补充完整片段
+	InternalCacheErrCode     = "i-xctcode"    // 内部指定缓存错误状态吗
+	InternalUpstreamAddr     = "i-xupsaddr"   // 内部指定动态变更上游 ip:port
 )
