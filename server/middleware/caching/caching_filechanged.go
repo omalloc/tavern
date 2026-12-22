@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/omalloc/tavern/api/defined/v1/storage"
 	"github.com/omalloc/tavern/internal/protocol"
-	xhttp "github.com/omalloc/tavern/pkg/x/http"
 )
 
 // _ is a compile-time assertion to ensure FileChangedProcessor implements the Processor interface.
@@ -30,61 +30,56 @@ func (r *FileChangedProcessor) PreRequest(_ *Caching, req *http.Request) (*http.
 	return req, nil
 }
 
-// PostRequest processes the HTTP response after it is received, checking for file changes and metadata mismatches.
-// It validates content length, ETag, and Last-Modified headers, and handles discrepancies by updating the cache state.
-func (r *FileChangedProcessor) PostRequest(c *Caching, req *http.Request, resp *http.Response) (*http.Response, error) {
-	if obj := c.md; obj != nil &&
-		!c.revalidate &&
-		!c.noContentLen &&
-		!obj.IsVary() {
+// Compare before doProxy replaces the cached size with the upstream total.
+func (c *Caching) checkContentLength(size uint64) {
+	obj := c.md
+	if obj == nil || c.revalidate || obj.IsVary() || obj.Size == size {
+		return
+	}
+	c.log.Warnf("FileChangedProcessor: cl not match, old: %d, new: %d, id: %s", obj.Size, size, c.id.String())
+	c.discardChangedFile("file changed with cl not match")
+}
 
-		flag := true
+func (c *Caching) discardChangedFile(reason string) {
+	c.fileChanged = true
+	c.md.Chunks.Clear()
+	_ = c.bucket.DiscardWithMessage(c.req.Context(), c.id, reason)
+}
 
-		rr, err := xhttp.ParseContentRange(resp.Header)
-		if err != nil {
-			rr = xhttp.ContentRange{ObjSize: c.md.Size}
-		}
+// PostRequest checks validators independently of whether the total size is known.
+func (r *FileChangedProcessor) PostRequest(c *Caching, _ *http.Request, resp *http.Response) (*http.Response, error) {
+	obj := c.md
+	if c.fileChanged || obj == nil || obj.IsVary() ||
+		(resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent) {
+		return resp, nil
+	}
+	// RevalidateProcessor resets c.revalidate before passing its result down the chain.
+	if c.revalidate || c.cacheStatus == storage.CacheRevalidateHit || c.cacheStatus == storage.CacheRevalidateMiss {
+		return resp, nil
+	}
 
-		if err == nil && obj.Size != rr.ObjSize {
-			flag = false
-			c.fileChanged = true
-			c.log.Warnf("FileChangedProcessor: cl not match, old: %d, new: %d, id: %s", obj.Size, rr.ObjSize, c.id.String())
-			_ = c.bucket.DiscardWithMessage(c.req.Context(), c.id, "file changed with cl not match")
-		}
-
-		if flag && protocol.CheckEtag(c.req.Header) {
-			oldEtag := strings.ToLower(obj.Headers.Get("ETag"))
-			newEtag := strings.ToLower(resp.Header.Get("ETag"))
-			if oldEtag != "" && newEtag != "" &&
-				!strings.EqualFold(oldEtag, newEtag) {
-				flag = false
-				c.fileChanged = true
-				c.log.Warnf("FileChangedProcessor: etag not match, old: %q, new: %q, id: %s", oldEtag, newEtag, c.id.String())
-				_ = c.bucket.DiscardWithMessage(c.req.Context(), c.id, "file changed with etag not match")
-			}
-		}
-
-		if flag && protocol.CheckLm(c.req.Header) {
-			objLastModified := obj.Headers.Get("Last-Modified")
-			respLastModified := resp.Header.Get("Last-Modified")
-			if objLastModified != "" && respLastModified != "" {
-				oldLm, err1 := parseLastModified(objLastModified)
-				newLm, err2 := parseLastModified(respLastModified)
-				if err1 != nil || err2 != nil || !oldLm.Equal(newLm) {
-					c.fileChanged = true
-					c.log.Warnf("FileChangedProcessor: last-modified not match, old: %s, new: %s, id: %s", oldLm, newLm, c.id.String())
-					_ = c.bucket.DiscardWithMessage(c.req.Context(), c.id, "file changed with last-modified not match")
-				}
-			}
+	if protocol.CheckEtag(c.req.Header) {
+		oldEtag := obj.Headers.Get("ETag")
+		newEtag := resp.Header.Get("ETag")
+		if oldEtag != "" && newEtag != "" && !strings.EqualFold(oldEtag, newEtag) {
+			c.log.Warnf("FileChangedProcessor: etag not match, old: %q, new: %q, id: %s", oldEtag, newEtag, c.id.String())
+			c.discardChangedFile("file changed with etag not match")
+			return resp, nil
 		}
 	}
 
-	if c.fileChanged {
-		if c.rootmd == nil {
-			c.md.Chunks.Clear()
+	if protocol.CheckLm(c.req.Header) {
+		objLastModified := obj.Headers.Get("Last-Modified")
+		respLastModified := resp.Header.Get("Last-Modified")
+		if objLastModified != "" && respLastModified != "" {
+			oldLm, err1 := parseLastModified(objLastModified)
+			newLm, err2 := parseLastModified(respLastModified)
+			if err1 != nil || err2 != nil || !oldLm.Equal(newLm) {
+				c.log.Warnf("FileChangedProcessor: last-modified not match, old: %s, new: %s, id: %s", oldLm, newLm, c.id.String())
+				c.discardChangedFile("file changed with last-modified not match")
+			}
 		}
 	}
-
 	return resp, nil
 }
 

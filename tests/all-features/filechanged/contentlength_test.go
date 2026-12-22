@@ -1,17 +1,58 @@
 package filechanged_test
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/omalloc/tavern/internal/protocol"
 	"github.com/omalloc/tavern/pkg/e2e"
 	xhttp "github.com/omalloc/tavern/pkg/x/http"
 )
 
 func init() {
 	e2e.SetLocalAddr("/tmp/tavern.sock")
+}
+
+func TestContentLengthOnly(t *testing.T) {
+	const chunk = 1 << 19 // tests/config.test.yaml
+	old := e2e.GenFile(t, 2*chunk)
+	next := e2e.GenFile(t, 3*chunk)
+	url := "http://cache.example.com/cases/cl/" + old.MD5
+	defer e2e.Purge(t, url)
+
+	get := func(file *e2e.MockFile, rawRange string, status int, cache, hash string) {
+		t.Helper()
+		source := e2e.New(url, e2e.RespCallbackFile(file, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "max-age=600")
+		}))
+		defer source.Close()
+		resp, err := source.Do(func(r *http.Request) {
+			r.Header.Set(protocol.ProtocolCheckETag, protocol.FlagOff)
+			r.Header.Set(protocol.ProtocolCheckLm, protocol.FlagOff)
+			if rawRange != "" {
+				r.Header.Set("Range", rawRange)
+			}
+		})
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, status, resp.StatusCode)
+		got, _, _ := strings.Cut(resp.Header.Get("X-Cache"), " ")
+		require.Equal(t, cache, got)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, hash, e2e.SumMD5(body))
+	}
+
+	get(old, "bytes=0-524287", http.StatusPartialContent, "MISS", e2e.HashFile(old.Path, 0, chunk))
+	get(next, "bytes=524288-1048575", http.StatusPartialContent, "PART_MISS", e2e.HashFile(next.Path, chunk, chunk))
+	// The new total must invalidate the cached first chunk before the full GET.
+	get(next, "", http.StatusOK, "PART_HIT", next.MD5)
+	get(next, "", http.StatusOK, "HIT", next.MD5)
 }
 
 func TestContengLenChanged(t *testing.T) {
@@ -167,7 +208,7 @@ func TestContentLenShorter(t *testing.T) {
 		assert.Equal(t, n, int(rr.RangeLength(int64(f2.Size))), "response should be Content-Length")
 	})
 
-	t.Run("test content-length shorter whole file", func(t *testing.T) {
+	t.Run("test content-length shorter first byte", func(t *testing.T) {
 		case1 := e2e.New("http://sendya.me.gslb.com/cases/cl/shorter.apk", e2e.RespSimpleFile(f2))
 		defer case1.Close()
 
@@ -194,6 +235,19 @@ func TestContentLenShorter(t *testing.T) {
 		assert.Contains(t, resp.Header.Get("X-Cache"), "PART_MISS", "response should be X-Cache PART_MISS")
 
 		assert.Equal(t, hashBody, hashFile, "response body should be Conflict MD5")
+	})
+
+	t.Run("test content-length shorter whole file", func(t *testing.T) {
+		source := e2e.New("http://sendya.me.gslb.com/cases/cl/shorter.apk", e2e.RespSimpleFile(f2))
+		defer source.Close()
+		resp, err := source.Do(func(*http.Request) {})
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.EqualValues(t, f2.Size, resp.ContentLength)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, f2.MD5, e2e.SumMD5(body))
 	})
 
 	t.Run("PURGE", func(t *testing.T) {

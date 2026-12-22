@@ -425,6 +425,9 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 
 	unknownRangeSize := partial && respRange.ObjSize == 0
 	c.noContentLen = err != nil || unknownRangeSize
+	if !c.noContentLen && (statusOK || partial) {
+		c.checkContentLength(respRange.ObjSize)
+	}
 
 	now := time.Now()
 	if c.md == nil {
