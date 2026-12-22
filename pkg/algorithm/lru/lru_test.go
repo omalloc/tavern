@@ -254,3 +254,19 @@ func TestCache_NoBounds(t *testing.T) {
 		t.Errorf("expected len 100, got %d", c.Len())
 	}
 }
+
+func TestLeastUsed(t *testing.T) {
+	c := New[string, int](0)
+	c.Set("a", 1)
+	if _, ok := c.LeastUsed("a"); ok {
+		t.Fatal("current write selected for eviction")
+	}
+	c.Set("b", 2)
+	c.Get("b")
+	if key, ok := c.LeastUsed("a"); !ok || key != "b" {
+		t.Fatalf("expected b, got %q", key)
+	}
+	if key, ok := c.LeastUsed("c"); !ok || key != "a" || c.Len() != 2 {
+		t.Fatalf("expected a without eviction, got %q, len %d", key, c.Len())
+	}
+}

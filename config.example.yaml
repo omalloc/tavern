@@ -119,6 +119,8 @@ storage:
         write_sync_mode: false
 #    - path: inmemory
 #      driver: memory
+#      type: hot # requires migration.enabled
+#      max_size_bytes: 104857600 # chunk data only, default 100 MiB
 upstream:
   balancing: wrr
   address:

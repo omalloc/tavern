@@ -5,11 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cockroachdb/pebble/v2/vfs"
@@ -18,14 +17,23 @@ import (
 	"github.com/omalloc/tavern/api/defined/v1/storage/object"
 	"github.com/omalloc/tavern/contrib/log"
 	"github.com/omalloc/tavern/pkg/algorithm/lru"
-	"github.com/omalloc/tavern/pkg/iobuf"
 	"github.com/omalloc/tavern/storage/indexdb"
 )
 
 var _ storage.Bucket = (*memoryBucket)(nil)
 
+type chunk struct {
+	data []byte
+}
+
+type entry struct {
+	mark   storage.Mark
+	stored bool
+	chunks map[uint32]*chunk
+	size   uint64
+}
+
 type memoryBucket struct {
-	fs        vfs.FS
 	path      string
 	dbPath    string
 	driver    string
@@ -34,28 +42,33 @@ type memoryBucket struct {
 	sharedkv  storage.SharedKV
 	indexdb   storage.IndexDB
 	migration storage.Migration
-	cache     *lru.Cache[object.IDHash, storage.Mark]
-	fileFlag  int
-	fileMode  fs.FileMode
-	maxSize   uint64
-	closed    bool
-	stop      chan struct{}
+
+	// Serialize admissions, but let demotion read and discard the victim.
+	admit   sync.Mutex
+	mu      sync.RWMutex
+	cache   *lru.Cache[object.IDHash, entry]
+	limit   int
+	maxSize uint64
+	used    uint64
+	objects uint64
+	closed  bool
 }
 
 func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
 	mb := &memoryBucket{
-		fs:        vfs.NewMem(),
 		path:      "/",
-		driver:    opt.Driver, // storage.TypeInMemory
+		driver:    opt.Driver,
 		dbPath:    storage.TypeInMemory,
 		storeType: opt.Type,
-		weight:    100, // default weight
+		weight:    100,
 		sharedkv:  sharedkv,
-		cache:     lru.New[object.IDHash, storage.Mark](opt.MaxObjectLimit), // in-memory object size
-		fileFlag:  os.O_RDONLY,
-		fileMode:  fs.FileMode(0o755),
-		maxSize:   1024 * 1024 * 100, // e.g. 100 MB
-		stop:      make(chan struct{}, 1),
+		// Evict synchronously before inserting, including chunks written before Store.
+		cache:   lru.New[object.IDHash, entry](0),
+		limit:   opt.MaxObjectLimit,
+		maxSize: opt.MaxSizeBytes,
+	}
+	if mb.maxSize == 0 {
+		mb.maxSize = 100 << 20
 	}
 
 	// create indexdb only in-memory
@@ -75,57 +88,55 @@ func (m *memoryBucket) Allow() int {
 
 // Close implements [storage.Bucket].
 func (m *memoryBucket) Close() error {
+	m.admit.Lock()
+	defer m.admit.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.closed {
 		return nil
 	}
 
 	m.closed = true
+	m.cache.Purge()
+	m.used, m.objects = 0, 0
 	return m.indexdb.Close()
 }
 
 // Discard implements [storage.Bucket].
 func (m *memoryBucket) Discard(ctx context.Context, id *object.ID) error {
-	md, err := m.indexdb.Get(ctx, id.Bytes())
+	return m.DiscardWithHash(ctx, id.Hash())
+}
+
+func (m *memoryBucket) discard(ctx context.Context, hash object.IDHash) error {
+	e := m.cache.Peek(hash)
+	if e == nil {
+		return storage.ErrKeyNotFound
+	}
+	if !e.stored {
+		m.remove(hash, e)
+		return nil
+	}
+	md, err := m.indexdb.Get(ctx, hash[:])
 	if err != nil {
 		return err
 	}
-
-	return m.discard(ctx, md)
-}
-
-func (m *memoryBucket) discard(ctx context.Context, md *object.Metadata) error {
-	// 缓存不存在
-	if md == nil {
-		return os.ErrNotExist
+	if err := m.indexdb.Delete(ctx, hash[:]); err != nil {
+		return err
 	}
-
-	clog := log.Context(ctx)
-
-	// 先删除 db 中的数据, 避免被其他协程 HIT
-	if err := m.indexdb.Delete(ctx, md.ID.Bytes()); err != nil {
-		clog.Warnf("failed to delete metadata %s: %v", md.ID.WPath(m.path), err)
-	}
+	m.remove(hash, e)
 
 	// 如果缓存为1级，则清除全部子缓存(vary)
 	if md.IsVary() && len(md.VirtualKey) > 0 {
 		for _, varyKey := range md.VirtualKey {
 			oid := object.NewVirtualID(md.ID.Path(), varyKey)
 			if strings.EqualFold(oid.HashStr(), md.ID.HashStr()) {
-				clog.Warnf("discard %s but level1 id equal level2 id", md.ID.WPath(m.path))
+				log.Context(ctx).Warnf("discard %s but level1 id equal level2 id", md.ID.WPath(m.path))
 				continue
 			}
 			// discard leveled cache (vary,chunked)
-			_ = m.Discard(ctx, oid)
+			_ = m.discard(ctx, oid.Hash())
 		}
 	}
-
-	// 删除所有 slice 缓存文件
-	md.Chunks.Range(func(x uint32) {
-		wpath := md.ID.WPathSlice(m.path, x)
-		if err := m.fs.Remove(wpath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Context(ctx).Errorf("failed to remove cached slice file %s: %v", wpath, err)
-		}
-	})
 
 	// 删除目录倒排索引
 	_ = m.sharedkv.Delete(ctx, []byte(fmt.Sprintf("ix/%s/%s", m.ID(), md.ID.Key())))
@@ -139,19 +150,17 @@ func (m *memoryBucket) discard(ctx context.Context, md *object.Metadata) error {
 
 // DiscardWithHash implements [storage.Bucket].
 func (m *memoryBucket) DiscardWithHash(ctx context.Context, hash object.IDHash) error {
-	id := hash[:]
-	wpath := hash.WPath(m.path)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.discard(ctx, hash)
+}
 
-	md, err := m.indexdb.Get(ctx, id)
-	if err != nil {
-		return err
+func (m *memoryBucket) remove(hash object.IDHash, e *entry) {
+	m.cache.Remove(hash)
+	m.used -= e.size
+	if e.stored {
+		m.objects--
 	}
-
-	if log.Enabled(log.LevelDebug) {
-		log.Debugf("discard url=%s hash=%s ", md.ID.Key(), wpath)
-	}
-
-	return m.discard(ctx, md)
 }
 
 // DiscardWithMessage implements [storage.Bucket].
@@ -167,11 +176,16 @@ func (m *memoryBucket) DiscardWithMetadata(ctx context.Context, meta *object.Met
 
 // Exist implements [storage.Bucket].
 func (m *memoryBucket) Exist(ctx context.Context, id []byte) bool {
-	return m.cache.Has(object.IDHash(id))
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	e := m.cache.Peek(object.IDHash(id))
+	return e != nil && e.stored
 }
 
 func (m *memoryBucket) Objects() uint64 {
-	return uint64(m.cache.Len())
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.objects
 }
 
 // Expired implements [storage.Bucket].
@@ -204,18 +218,14 @@ func (m *memoryBucket) Lookup(ctx context.Context, id *object.ID) (*object.Metad
 
 // Touch implements [storage.Bucket].
 func (m *memoryBucket) Touch(ctx context.Context, id *object.ID) {
-	mark := m.cache.Get(id.Hash())
-	if mark == nil {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.cache.Get(id.Hash())
+	if e == nil || e.mark.LastAccess() == 0 {
 		return
 	}
-	if mark.LastAccess() <= 0 {
-		return
-	}
-
-	mark.SetLastAccess(time.Now().Unix())
-	mark.SetRefs(mark.Refs() + 1)
-
-	m.cache.Set(id.Hash(), *mark)
+	e.mark.SetLastAccess(time.Now().Unix())
+	e.mark.SetRefs(e.mark.Refs() + 1)
 }
 
 // Path implements [storage.Bucket].
@@ -225,10 +235,12 @@ func (m *memoryBucket) Path() string {
 
 // TopK implements [storage.Bucket].
 func (m *memoryBucket) TopK(k int) []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	arr := m.cache.TopK(k)
 	ret := make([]string, 0, len(arr))
 	for i := range arr {
-		mark := m.cache.Peek(arr[i])
+		mark := m.cache.Peek(arr[i]).mark
 		md, _ := m.indexdb.Get(context.Background(), arr[i][:])
 		if md != nil {
 			ret = append(ret, fmt.Sprintf("%s@@%s@@%d", md.ID.Path(), time.Unix(int64(mark.LastAccess()), 0).Format(time.DateTime), mark.Refs()))
@@ -255,13 +267,38 @@ func (m *memoryBucket) Store(ctx context.Context, meta *object.Metadata) error {
 		}()
 	}
 
-	// before save metadata
+	m.admit.Lock()
+	defer m.admit.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	hash := meta.ID.Hash()
+	var missing bool
+	e := m.cache.Peek(hash)
+	meta.Chunks.Range(func(i uint32) {
+		if e == nil || e.chunks[i] == nil {
+			missing = true
+		}
+	})
+	if missing {
+		if e != nil && !e.stored {
+			m.remove(hash, e)
+		}
+		return os.ErrNotExist
+	}
+	if err := m.makeRoom(ctx, hash, 0); err != nil {
+		return err
+	}
 	if err := m.indexdb.Set(ctx, meta.ID.Bytes(), meta); err != nil {
 		return err
 	}
-
-	// update lru
-	m.cache.Set(meta.ID.Hash(), storage.NewMark(meta.LastRefUnix, meta.Refs))
+	e = m.entry(hash)
+	e.mark = storage.NewMark(meta.LastRefUnix, meta.Refs)
+	if e.stored {
+		return nil
+	}
+	e.stored = true
+	m.objects++
 
 	// save domains counter
 	if u, err1 := url.Parse(meta.ID.Path()); err1 == nil {
@@ -278,31 +315,124 @@ func (m *memoryBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	return nil
 }
 
+func (m *memoryBucket) entry(hash object.IDHash) *entry {
+	if e := m.cache.Peek(hash); e != nil {
+		return e
+	}
+	m.cache.Set(hash, entry{chunks: make(map[uint32]*chunk)})
+	return m.cache.Peek(hash)
+}
+
+// Called with admit and mu held. Never wait for disk I/O under mu.
+func (m *memoryBucket) makeRoom(ctx context.Context, hash object.IDHash, extra uint64) error {
+	if m.closed {
+		return os.ErrClosed
+	}
+	for extra > m.maxSize-m.used || (m.limit > 0 && m.cache.Len() >= m.limit && !m.cache.Has(hash)) {
+		key, ok := m.cache.LeastUsed(hash)
+		if !ok {
+			return io.ErrShortWrite
+		}
+		if m.migration != nil && m.cache.Peek(key).stored {
+			md, err := m.indexdb.Get(ctx, key[:])
+			if err != nil {
+				return err
+			}
+			m.mu.Unlock()
+			err = m.migration.Demote(ctx, md.ID, m)
+			m.mu.Lock()
+			if err != nil {
+				log.Context(ctx).Warnf("demote %s failed: %v", md.ID.Key(), err)
+			}
+		}
+		if m.cache.Has(key) {
+			if err := m.discard(ctx, key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type chunkWriter struct {
+	ctx    context.Context
+	bucket *memoryBucket
+	hash   object.IDHash
+	index  uint32
+	chunk  *chunk
+}
+
+var _ io.WriteCloser = (*chunkWriter)(nil)
+
+func (w *chunkWriter) Write(p []byte) (int, error) {
+	m := w.bucket
+	if m == nil {
+		return 0, os.ErrClosed
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	m.admit.Lock()
+	defer m.admit.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e := m.cache.Peek(w.hash)
+	var current *chunk
+	var size uint64
+	if e != nil {
+		current, size = e.chunks[w.index], e.size
+	}
+	// A rewrite replaces the entire chunk. A stale writer cannot append to it.
+	if w.chunk != nil && current != w.chunk {
+		return 0, os.ErrNotExist
+	}
+	var old uint64
+	if current != nil {
+		old = uint64(len(current.data))
+	}
+	if w.chunk == nil {
+		w.chunk = &chunk{}
+	}
+	total := uint64(len(w.chunk.data)) + uint64(len(p))
+	if total > m.maxSize || size-old > m.maxSize-total {
+		if e != nil && !e.stored {
+			m.remove(w.hash, e)
+		}
+		return 0, fmt.Errorf("memory bucket capacity %d exceeded: %w", m.maxSize, io.ErrShortWrite)
+	}
+	if err := m.makeRoom(w.ctx, w.hash, max(total, old)-old); err != nil {
+		return 0, err
+	}
+	if e != nil && m.cache.Peek(w.hash) != e {
+		return 0, os.ErrNotExist
+	}
+	e = m.entry(w.hash)
+	w.chunk.data = append(w.chunk.data, p...)
+	e.chunks[w.index] = w.chunk
+	e.size = e.size - old + total
+	m.used = m.used - old + total
+	return len(p), nil
+}
+
+func (w *chunkWriter) Close() error {
+	*w = chunkWriter{}
+	return nil
+}
+
 func (m *memoryBucket) WriteChunkFile(ctx context.Context, id *object.ID, index uint32) (io.WriteCloser, string, error) {
-	wpath := id.WPathSlice(m.path, index)
-	_ = m.fs.MkdirAll(filepath.Dir(wpath), m.fileMode)
-
-	if log.Enabled(log.LevelDebug) {
-		defer func() {
-			log.Context(ctx).Infof("write inmemory chunk file %s", wpath)
-		}()
-	}
-
-	f, err := m.fs.OpenReadWrite(wpath, vfs.WriteCategoryUnspecified)
-	if err != nil {
-		return nil, wpath, err
-	}
-
-	return iobuf.ChunkWriterCloser(f, _empty), wpath, nil
+	return &chunkWriter{ctx: ctx, bucket: m, hash: id.Hash(), index: index}, id.WPathSlice(m.path, index), nil
 }
 
 func (m *memoryBucket) ReadChunkFile(_ context.Context, id *object.ID, index uint32) (storage.File, string, error) {
 	wpath := id.WPathSlice(m.path, index)
-	f, err := m.fs.Open(wpath)
-	if err != nil {
-		return nil, wpath, err
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	e := m.cache.Peek(id.Hash())
+	if e == nil || e.chunks[index] == nil {
+		return nil, wpath, os.ErrNotExist
 	}
-	return storage.WrapVFSFile(f), wpath, err
+	return storage.WrapVFSFile(vfs.NewMemFile(e.chunks[index].data)), wpath, nil
 }
 
 // Migrate implements [storage.Bucket].
@@ -347,7 +477,7 @@ func (m *memoryBucket) Migrate(ctx context.Context, id *object.ID, dest storage.
 	}
 
 	// 3. Discard locally
-	if err := m.discard(ctx, md); err != nil {
+	if err := m.Discard(ctx, id); err != nil {
 		clog.Errorf("failed to discard object %s from source bucket: %v", id.Key(), err)
 		return err
 	}
@@ -357,6 +487,8 @@ func (m *memoryBucket) Migrate(ctx context.Context, id *object.ID, dest storage.
 
 // SetMigration implements [storage.Bucket].
 func (m *memoryBucket) SetMigration(migration storage.Migration) error {
+	m.admit.Lock()
+	defer m.admit.Unlock()
 	m.migration = migration
 	return nil
 }
@@ -379,8 +511,4 @@ func (m *memoryBucket) UseAllow() bool {
 // Weight implements [storage.Bucket].
 func (m *memoryBucket) Weight() int {
 	return m.weight
-}
-
-func _empty() error {
-	return nil
 }

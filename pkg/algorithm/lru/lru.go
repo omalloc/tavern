@@ -161,6 +161,23 @@ func (c *Cache[K, V]) TopK(k int) []K {
 	return keys
 }
 
+// LeastUsed returns the next eviction candidate, skipping the key being written.
+func (c *Cache[K, V]) LeastUsed(except K) (K, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for freq := c.freqs.Front(); freq != nil; freq = freq.Next() {
+		entries := freq.Value.(*listEntry[K, V]).entries
+		for node := entries.Front(); node != nil; node = node.Next() {
+			key := node.Value.(*cacheEntry[K, V]).key
+			if key != except {
+				return key, true
+			}
+		}
+	}
+	var zero K
+	return zero, false
+}
+
 // Remove removes the given key from the cache.
 func (c *Cache[K, V]) Remove(key K) bool {
 	c.mu.Lock()

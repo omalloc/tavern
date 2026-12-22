@@ -528,6 +528,10 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 	if err != nil {
 		return err
 	}
+	// A partial object may fit even when its full Content-Length exceeds the budget.
+	if dest.Type() == storage.TypeInMemory && md.BlockSize > 0 && md.HasComplete() && md.Size > uint64(dest.Allow()) {
+		return fmt.Errorf("object size %d exceeds memory bucket capacity %d", md.Size, dest.Allow())
+	}
 	clog := log.Context(ctx)
 
 	var moveErr error
