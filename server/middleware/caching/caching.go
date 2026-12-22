@@ -384,8 +384,6 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 		c.log.Debugf("doProxy resp dump: \n%s\n", string(buf))
 	}
 
-	var proxyErr error
-
 	// handle redirect caching
 	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusMovedPermanently {
 		// origin response
@@ -400,11 +398,10 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 		return resp, xhttp.NewBizError(resp.StatusCode, resp.Header)
 	}
 
-	// handle error response
-	if resp.StatusCode >= http.StatusBadRequest {
-		if c.md != nil && !c.revalidate {
-			proxyErr = fmt.Errorf("upstream returns error status: %d", resp.StatusCode)
-		}
+	// Failed fills and background refreshes must not replace existing metadata.
+	skipErrorCache := resp.StatusCode >= http.StatusBadRequest && resp.Header.Get(protocol.InternalCacheErrCode) != protocol.FlagOn
+	if skipErrorCache && c.md != nil && !c.revalidate {
+		return resp, fmt.Errorf("upstream returns error status: %d", resp.StatusCode)
 	}
 
 	// code check
@@ -456,22 +453,9 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 		c.md.Code = statusCode
 		c.md.Size = respRange.ObjSize
 
-		// error code cache feature.
-		if statusCode >= http.StatusBadRequest {
-
-			// Caching is disabled
-			// restoring the default behavior for error codes.
-			if resp.Header.Get(protocol.InternalCacheErrCode) != protocol.FlagOn {
-				c.cacheable = false
-
-				copiedHeaders := make(http.Header)
-				xhttp.CopyHeader(copiedHeaders, resp.Header)
-				c.md.Headers = copiedHeaders
-			} else {
-				// Caching is allowed (or rather, not disabled),
-				// and the proxy error is suppressed
-				proxyErr = nil
-			}
+		if skipErrorCache {
+			c.cacheable = false
+			c.md.Headers = resp.Header.Clone()
 		}
 
 		// `cacheable` means can write to cache storage
@@ -506,7 +490,7 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 	c.md.Headers.Del("X-Protocol-Request-Id")
 
 	c.log.Debugf("doProxy end %s %q code: %d %s", proxyReq.Method, proxyReq.URL.String(), resp.StatusCode, respRange.String())
-	return resp, proxyErr
+	return resp, nil
 }
 
 func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuccess, iobuf.EventClose) {
