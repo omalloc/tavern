@@ -360,10 +360,6 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 		}()
 	}
 
-	meta.Headers.Del("X-Protocol")
-	meta.Headers.Del("X-Protocol-Cache")
-	meta.Headers.Del("X-Protocol-Request-Id")
-
 	start := time.Now()
 
 	// merge old chunks
@@ -374,7 +370,21 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 		})
 	}
 
-	if err := d.indexdb.Set(ctx, meta.ID.Bytes(), meta); err != nil {
+	// Readers may still share meta.Headers. Copy only if filtering is needed.
+	stored := meta
+	for _, key := range [...]string{"X-Protocol", "X-Protocol-Cache", "X-Protocol-Request-Id"} {
+		if _, ok := meta.Headers[key]; !ok {
+			continue
+		}
+		if stored == meta {
+			snapshot := *meta
+			snapshot.Headers = meta.Headers.Clone()
+			stored = &snapshot
+		}
+		stored.Headers.Del(key)
+	}
+
+	if err := d.indexdb.Set(ctx, meta.ID.Bytes(), stored); err != nil {
 		indexdbOperationDuration.With(prometheus.Labels{"op": "set", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
 		return err
 	}

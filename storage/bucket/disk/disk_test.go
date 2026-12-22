@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	storagev1 "github.com/omalloc/tavern/api/defined/v1/storage"
 	"github.com/omalloc/tavern/api/defined/v1/storage/object"
@@ -80,4 +81,27 @@ func TestHitKey(t *testing.T) {
 	assert.Equal(t, md.Code, http.StatusOK)
 
 	t.Logf("filepath=%s", cackeKey.WPath("/"))
+}
+
+func TestStorePreservesSharedHeaders(t *testing.T) {
+	bucket := newTestBucket(t, t.TempDir())
+	defer bucket.Close()
+
+	want := http.Header{"Etag": {`"v1"`}, "Vary": {"Origin", "Accept-Encoding"}}
+	md := &object.Metadata{ID: object.NewID("http://example.com/file"), Headers: want.Clone()}
+	md.Headers.Set("X-Protocol", "https")
+	md.Headers.Set("X-Protocol-Cache", "MISS")
+	md.Headers.Set("X-Protocol-Request-ID", "req-1")
+	original := md.Headers.Clone()
+
+	read := make(chan string, 1)
+	go func() { read <- md.Headers.Get("X-Protocol") }()
+	err := bucket.Store(t.Context(), md)
+	assert.Equal(t, "https", <-read)
+	require.NoError(t, err)
+	assert.Equal(t, original, md.Headers)
+
+	stored, err := bucket.Lookup(t.Context(), md.ID)
+	require.NoError(t, err)
+	assert.Equal(t, want, stored.Headers)
 }
