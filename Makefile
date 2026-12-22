@@ -40,7 +40,7 @@ generate:
 .PHONY: toolchain
 toolchain:
 	@env CGO_ENABLED=0 go build ${LDFLAGS} -o bin/tq cmd/tq/main.go
-	@env CGO_ENABLED=0 go build ${LDFLAGS} -o bin/ttop cmd/top/main.go
+	@env CGO_ENABLED=0 go build ${LDFLAGS} -o bin/ttop ./cmd/top
 
 .PHONY: run
 run:

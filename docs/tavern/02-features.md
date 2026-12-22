@@ -407,14 +407,21 @@ GET /debug/pprof/goroutine   # Goroutine 状态
 #### ttop — 实时缓存状态监控
 
 ```bash
-./bin/ttop -c config.yaml
+./bin/ttop -endpoint http://localhost:8080/plugin/qs/graph -interval 1s
 ```
 
-**功能：**
-- 实时显示缓存命中率、请求速率 (RPS，平滑计算)
-- TopK 热门 URL 排行
-- 插件 QS SSE 数据可视化
-- CPU/内存使用率监控
+在 Tavern 服务端启用 `qs-plugin` 后，`ttop` 通过 SSE 接收指标。上例使用默认参数，可直接运行 `./bin/ttop`。`-interval` 控制界面刷新间隔，服务端仍每秒推送一次。
+
+- 查看请求速率 (RPS)、累计请求数和 2xx、4xx、499、5xx 的每秒速率
+- 查看 CPU、内存和磁盘使用率。CPU 栏中 `21% (6.95/6.33/7.07)` 的括号内依次为 Tavern 所在主机最近 1、5、15 分钟的平均负载
+- 单盘显示一条容量仪表。多盘按使用率从高到低排列，每个文件系统一行。使用率低于 80% 为绿色，达到 80% 为黄色，达到 90% 为红色
+- 同一文件系统的多个缓存目录只统计一次容量，显示首个目录的路径。各目录的热点 URL 都会保留
+- 磁盘过多时用 `PgUp` / `PgDn` 翻页。热点 URL 自动占用剩余行数，用 `↑` / `↓` 独立滚动
+- 按 `q` 或 `Ctrl+C` 退出
+
+`/plugin/qs/graph` 通过 `disks` 数组提供各文件系统的 `path`、`used` 和 `total`，容量单位为字节。`data.disk_usage` 和 `data.disk_total` 保留去重后的汇总值。连接旧版服务端时，`ttop` 仍可显示汇总仪表。
+
+`ttop` 会根据可见行数设置 SSE 请求的 `hot_limit` 参数，预取一页供滚动。QS 每 5 秒更新一次热点数据，每个存储桶最多返回 256 条。未指定参数时仍默认每桶返回 10 条。
 
 **代码路径：** `cmd/top/`
 
