@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/omalloc/tavern/internal/protocol"
 	"github.com/omalloc/tavern/pkg/e2e"
 )
 
@@ -50,7 +51,7 @@ func TestRangeFillMultipleGapsMD5(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 		require.Equal(t, status, resp.StatusCode)
-		gotCache, _, _ := strings.Cut(resp.Header.Get("X-Cache"), " ")
+		gotCache, _, _ := strings.Cut(resp.Header.Get(protocol.ProtocolCacheStatusKey), " ")
 		require.Equal(t, cache, gotCache)
 		require.Equal(t, int64(size), resp.ContentLength)
 

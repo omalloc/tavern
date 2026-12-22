@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/omalloc/tavern/internal/protocol"
 	"github.com/omalloc/tavern/pkg/e2e"
 )
 
@@ -30,7 +31,7 @@ func TestCacheMethodAllowGETorHEAD(t *testing.T) {
 
 		assert.Equal(t, f.MD5, resp.Header.Get("ETag"), "etag should be equal")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "MISS", "cache should be MISS")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "MISS", "cache should be MISS")
 	})
 
 	t.Run("test cache method allow GET be hit", func(t *testing.T) {
@@ -51,7 +52,7 @@ func TestCacheMethodAllowGETorHEAD(t *testing.T) {
 
 		assert.Equal(t, f.MD5, resp.Header.Get("ETag"), "etag should be equal")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "HIT", "cache should be HIT")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "HIT", "cache should be HIT")
 	})
 
 	t.Run("test cache method allow HEAD", func(t *testing.T) {
@@ -70,7 +71,7 @@ func TestCacheMethodAllowGETorHEAD(t *testing.T) {
 
 		assert.Equal(t, f.MD5, resp.Header.Get("ETag"), "etag should be equal")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "HIT", "cache should be HIT")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "HIT", "cache should be HIT")
 	})
 
 	t.Run("PURGE", func(t *testing.T) {

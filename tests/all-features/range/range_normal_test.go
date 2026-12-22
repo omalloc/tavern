@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/omalloc/tavern/internal/protocol"
 	"github.com/omalloc/tavern/pkg/e2e"
 )
 
@@ -37,7 +38,7 @@ func TestRangeOffset(t *testing.T) {
 
 		assert.Equal(t, 524288, size, "size should be 524288")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "MISS", "cache should be MISS")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "MISS", "cache should be MISS")
 	})
 
 	t.Run("test range offset bytes=0-524287 HIT", func(t *testing.T) {
@@ -54,7 +55,7 @@ func TestRangeOffset(t *testing.T) {
 
 		assert.Equal(t, http.StatusPartialContent, resp.StatusCode, "response should be code 206")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "HIT", "cache should be HIT")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "HIT", "cache should be HIT")
 
 		assert.Equal(t, 524288, size, "size should be 524288")
 	})
@@ -73,7 +74,7 @@ func TestRangeOffset(t *testing.T) {
 
 		assert.Equal(t, http.StatusPartialContent, resp.StatusCode, "response should be code 206")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "PART_MISS", "cache should be PART_MISS")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "PART_MISS", "cache should be PART_MISS")
 
 		assert.Equal(t, 524288, size, "size should be 524288")
 	})
@@ -93,7 +94,7 @@ func TestRangeOffset(t *testing.T) {
 
 		assert.Equal(t, http.StatusPartialContent, resp.StatusCode, "response should be code 206")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "PART_HIT", "cache should be PART_HIT")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "PART_HIT", "cache should be PART_HIT")
 
 		assert.Equal(t, int64(1048576), resp.ContentLength, "size should be 1048576")
 
@@ -131,7 +132,7 @@ func TestRangeOffsetOverflow(t *testing.T) {
 
 		resp, err := case1.Do(func(r *http.Request) {
 			r.Header.Set("Range", "bytes=5242880-")
-			r.Header.Set("X-Request-ID", t.Name())
+			r.Header.Set(protocol.ProtocolRequestIDKey, t.Name())
 		})
 
 		if !assert.NoError(t, err, "response should not error") {
@@ -181,7 +182,7 @@ func TestRangeExpiredRefresh(t *testing.T) {
 
 		assert.NoError(t, err, "response should not error")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "MISS")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "MISS")
 
 		assert.Equal(t, f.Size, size, "size should be file size")
 	})
@@ -199,7 +200,7 @@ func TestRangeExpiredRefresh(t *testing.T) {
 
 		assert.NoError(t, err, "response should not error")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "HIT")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "HIT")
 
 		assert.Equal(t, int64(524288), resp.ContentLength, "size should be file size")
 
@@ -239,7 +240,7 @@ func TestRangeExpiredRefresh(t *testing.T) {
 
 		assert.NoError(t, err, "response should not error")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "REVALIDATE_HIT")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "REVALIDATE_HIT")
 
 		assert.Equal(t, int64(524288), resp.ContentLength, "size should be file size")
 
@@ -279,7 +280,7 @@ func TestRangeExpiredRefresh(t *testing.T) {
 
 		assert.NoError(t, err, "response should not error")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "REVALIDATE_MISS")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "REVALIDATE_MISS")
 
 		assert.Equal(t, int64(524288), resp.ContentLength, "size should be file size")
 

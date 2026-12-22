@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/omalloc/tavern/internal/protocol"
 )
 
 func TestWithTrace_GeneratesRequestID(t *testing.T) {
@@ -25,7 +27,7 @@ func TestWithTrace_GeneratesRequestID(t *testing.T) {
 func TestWithTrace_ReusesHeaderRequestID(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "http://example.com", nil)
 	const want = "my-custom-request-id"
-	req.Header.Set("X-Request-ID", want)
+	req.Header.Set(protocol.ProtocolRequestIDKey, want)
 
 	req, tr := WithTrace(req)
 	if tr.RequestID != want {
@@ -141,7 +143,7 @@ func TestClone_IndependentStructFields(t *testing.T) {
 
 func TestMustParseRequestID_FromHeader(t *testing.T) {
 	h := http.Header{}
-	h.Set("X-Request-ID", "inbound-id-42")
+	h.Set(protocol.ProtocolRequestIDKey, "inbound-id-42")
 	got := MustParseRequestID(h)
 	if got != "inbound-id-42" {
 		t.Errorf("got %q, want inbound-id-42", got)
@@ -161,7 +163,7 @@ func TestMustParseRequestID_EmptyHeader(t *testing.T) {
 
 func TestMustParseRequestID_HeaderPresentButEmpty(t *testing.T) {
 	h := http.Header{}
-	h.Set("X-Request-ID", "")
+	h.Set(protocol.ProtocolRequestIDKey, "")
 	got := MustParseRequestID(h)
 	if got == "" {
 		t.Error("expected fallback generated ID, got empty")

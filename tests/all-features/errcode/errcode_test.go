@@ -54,7 +54,7 @@ func TestErrCodeNoCache(t *testing.T) {
 
 		assert.Equal(t, http.StatusBadGateway, resp.StatusCode, "response should be code 502")
 
-		xCache := resp.Header.Get("X-Cache")
+		xCache := resp.Header.Get(protocol.ProtocolCacheStatusKey)
 
 		assert.NotContains(t, xCache, "HIT", "cache should be MISS")
 	})
@@ -98,7 +98,7 @@ func TestErrCodeCache(t *testing.T) {
 
 		assert.Equal(t, http.StatusBadGateway, resp.StatusCode, "response should be code 502")
 
-		xCache := resp.Header.Get("X-Cache")
+		xCache := resp.Header.Get(protocol.ProtocolCacheStatusKey)
 
 		assert.Contains(t, xCache, "HIT", "cache should be MISS")
 	})

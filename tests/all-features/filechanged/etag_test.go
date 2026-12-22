@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/omalloc/tavern/internal/protocol"
 	"github.com/omalloc/tavern/pkg/e2e"
 	xhttp "github.com/omalloc/tavern/pkg/x/http"
 )
@@ -39,7 +40,7 @@ func TestETagChange(t *testing.T) {
 
 		assert.Equal(t, f.MD5, resp.Header.Get("ETag"), "response should be ETag")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "MISS", "response should be X-Cache MISS")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "MISS", "response should be X-Cache MISS")
 
 		assert.Equal(t, hashBody, hashFile, "response body should be equal to file MD5")
 	})

@@ -41,7 +41,7 @@ func TestContentLengthOnly(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 		require.Equal(t, status, resp.StatusCode)
-		got, _, _ := strings.Cut(resp.Header.Get("X-Cache"), " ")
+		got, _, _ := strings.Cut(resp.Header.Get(protocol.ProtocolCacheStatusKey), " ")
 		require.Equal(t, cache, got)
 		body, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
@@ -162,7 +162,7 @@ func TestContentLenShorter(t *testing.T) {
 		rr := xhttp.NewRequestRange(1, 400000)
 
 		resp, err := case1.Do(func(r *http.Request) {
-			r.Header.Set("X-Request-Id", t.Name())
+			r.Header.Set(protocol.ProtocolRequestIDKey, t.Name())
 			r.Header.Set("Range", rr.String())
 		})
 
@@ -189,7 +189,7 @@ func TestContentLenShorter(t *testing.T) {
 		rr := xhttp.NewRequestRange(600000, 0) // bytes=600000-
 
 		resp, err := case1.Do(func(r *http.Request) {
-			r.Header.Set("X-Request-Id", t.Name())
+			r.Header.Set(protocol.ProtocolRequestIDKey, t.Name())
 			r.Header.Set("Range", rr.String())
 		})
 
@@ -215,7 +215,7 @@ func TestContentLenShorter(t *testing.T) {
 		rr := xhttp.NewRequestRange(0, 0)
 
 		resp, err := case1.Do(func(r *http.Request) {
-			r.Header.Set("X-Request-Id", t.Name())
+			r.Header.Set(protocol.ProtocolRequestIDKey, t.Name())
 			r.Header.Set("Range", rr.String())
 		})
 
@@ -232,7 +232,7 @@ func TestContentLenShorter(t *testing.T) {
 
 		assert.Equal(t, "new-file", resp.Header.Get("X-Case"), "response should be X-Case new-file")
 
-		assert.Contains(t, resp.Header.Get("X-Cache"), "PART_MISS", "response should be X-Cache PART_MISS")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "PART_MISS", "response should be X-Cache PART_MISS")
 
 		assert.Equal(t, hashBody, hashFile, "response body should be Conflict MD5")
 	})

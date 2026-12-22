@@ -76,7 +76,6 @@ func New(caseUrl string, srcHandler http.HandlerFunc) *E2E {
 	}
 
 	req.Header.Set("X-Test-Case", u.Path)
-	req.Header.Set("X-Store-Url", u.String())
 
 	e.req = req
 	return e

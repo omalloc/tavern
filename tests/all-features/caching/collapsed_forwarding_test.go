@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/omalloc/tavern/internal/protocol"
 	"github.com/omalloc/tavern/pkg/e2e"
 )
 
@@ -61,7 +62,7 @@ func TestCollapsedForwardingObjectFlight(t *testing.T) {
 
 				bodies[idx] = hash
 				codes[idx] = resp.StatusCode
-				xCaches[idx] = resp.Header.Get("X-Cache")
+				xCaches[idx] = resp.Header.Get(protocol.ProtocolCacheStatusKey)
 			}(i)
 		}
 
@@ -251,7 +252,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 
 				bodies[idx] = string(hashStr)
 				codes[idx] = resp1.StatusCode
-				xCaches[idx] = resp1.Header.Get("X-Cache")
+				xCaches[idx] = resp1.Header.Get(protocol.ProtocolCacheStatusKey)
 				ranges[idx] = resp1.Header.Get("Content-Range")
 				cls[idx] = strconv.Itoa(int(resp1.ContentLength))
 			}(i)
@@ -287,7 +288,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 		var originCallCount atomic.Int32
 
 		case1 := e2e.New("http://chunkflight.example.com/cf/chunk/keys.bin", e2e.RespCallbackFile(file, func(w http.ResponseWriter, r *http.Request) {
-			t.Logf("process req %s, range %s", r.Header.Get("X-Request-Id"), r.Header.Get("Range"))
+			t.Logf("process req %s, range %s", r.Header.Get(protocol.ProtocolRequestIDKey), r.Header.Get("Range"))
 			originCallCount.Add(1)
 
 			w.Header().Set("Cache-Control", "max-age=30")
@@ -297,7 +298,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 
 		// Phase 1 — cache only the middle chunk (chunk 1, bytes 524288-1048575).
 		resp, err := case1.Do(func(r *http.Request) {
-			r.Header.Set("X-Request-Id", "0")
+			r.Header.Set(protocol.ProtocolRequestIDKey, "0")
 			r.Header.Set("Range", "bytes=524288-1048575")
 		})
 
@@ -331,7 +332,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 				resp2, e := case1.Do(func(r *http.Request) {
 					t.Logf("started for caller %d with range %s", idx+1, rng)
 
-					r.Header.Set("X-Request-Id", strconv.Itoa(idx+1))
+					r.Header.Set(protocol.ProtocolRequestIDKey, strconv.Itoa(idx+1))
 					r.Header.Set("Range", rng)
 				})
 				if e != nil {
@@ -343,7 +344,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 				io.Copy(io.Discard, resp2.Body)
 				resp2.Body.Close()
 
-				xCaches[idx] = resp2.Header.Get("X-Cache")
+				xCaches[idx] = resp2.Header.Get(protocol.ProtocolCacheStatusKey)
 			}(i, rng)
 		}
 
@@ -367,7 +368,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 		var originCallCount atomic.Int32
 
 		case1 := e2e.New("http://chunkflight.example.com/cf/chunk/union.bin", e2e.RespCallbackFile(file, func(w http.ResponseWriter, r *http.Request) {
-			t.Logf("process req %s, range %s", r.Header.Get("X-Request-Id"), r.Header.Get("Range"))
+			t.Logf("process req %s, range %s", r.Header.Get(protocol.ProtocolRequestIDKey), r.Header.Get("Range"))
 			originCallCount.Add(1)
 
 			w.Header().Set("Cache-Control", "max-age=30")
@@ -377,7 +378,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 
 		// Phase 1 — cache only the middle chunk (chunk 1, bytes 524288-1048575).
 		resp, err := case1.Do(func(r *http.Request) {
-			r.Header.Set("X-Request-Id", "0")
+			r.Header.Set(protocol.ProtocolRequestIDKey, "0")
 			r.Header.Set("Range", "bytes=524288-1048575")
 		})
 
@@ -418,7 +419,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 				<-start
 
 				resp2, e := case1.Do(func(r *http.Request) {
-					r.Header.Set("X-Request-Id", s.id)
+					r.Header.Set(protocol.ProtocolRequestIDKey, s.id)
 					r.Header.Set("Range", s.rng)
 				})
 				if e != nil {
@@ -429,7 +430,7 @@ func TestCollapsedForwardingChunkFlight(t *testing.T) {
 
 				hashes[idx] = e2e.HashBody(resp2)
 
-				xCaches[idx] = resp2.Header.Get("X-Cache")
+				xCaches[idx] = resp2.Header.Get(protocol.ProtocolCacheStatusKey)
 			}(i, spec)
 		}
 

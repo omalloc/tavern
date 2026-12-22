@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/omalloc/tavern/internal/protocol"
 	"github.com/omalloc/tavern/pkg/e2e"
 )
 
@@ -45,7 +46,7 @@ func TestSuffixRangeMissPassesOriginalRange(t *testing.T) {
 			hashFile := e2e.HashFile(f.Path, start, length)
 
 			assert.Equal(t, http.StatusPartialContent, resp.StatusCode, "response should be code 206")
-			assert.Contains(t, resp.Header.Get("X-Cache"), "MISS", "cache should be MISS")
+			assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "MISS", "cache should be MISS")
 			assert.Equal(t, contentRange, resp.Header.Get("Content-Range"), "response should be Content-Range")
 			assert.Equal(t, int64(length), resp.ContentLength, "size should be suffix length")
 			assert.Equal(t, hashFile, hashBody, "response body should be suffix bytes")
@@ -81,7 +82,7 @@ func TestSuffixRangeHitUsesCachedObjectSize(t *testing.T) {
 		size := e2e.DiscardBody(resp, 5*1024)
 
 		assert.Equal(t, http.StatusOK, resp.StatusCode, "response should be code 200")
-		assert.Contains(t, resp.Header.Get("X-Cache"), "MISS", "cache should be MISS")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "MISS", "cache should be MISS")
 		assert.Equal(t, f.Size, size, "size should be file size")
 	})
 
@@ -104,7 +105,7 @@ func TestSuffixRangeHitUsesCachedObjectSize(t *testing.T) {
 		hashFile := e2e.HashFile(f.Path, start, length)
 
 		assert.Equal(t, http.StatusPartialContent, resp.StatusCode, "response should be code 206")
-		assert.Contains(t, resp.Header.Get("X-Cache"), "HIT", "cache should be HIT")
+		assert.Contains(t, resp.Header.Get(protocol.ProtocolCacheStatusKey), "HIT", "cache should be HIT")
 		assert.Equal(t, contentRange, resp.Header.Get("Content-Range"), "response should be Content-Range")
 		assert.Equal(t, int64(length), resp.ContentLength, "size should be suffix length")
 		assert.Equal(t, hashFile, hashBody, "response body should be suffix bytes")

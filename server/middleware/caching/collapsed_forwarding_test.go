@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/omalloc/tavern/internal/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -487,7 +489,7 @@ func TestObjectFlightRequestKey(t *testing.T) {
 		"method":        newRequest(http.MethodHead, nil),
 		"range":         newRequest(http.MethodGet, http.Header{"Range": {"bytes=0-99"}}),
 		"authorization": newRequest(http.MethodGet, http.Header{"Authorization": {"Bearer token"}}),
-		"upstream":      newRequest(http.MethodGet, http.Header{"i-x-ups-addr": {"127.0.0.1:9000"}}),
+		"upstream":      newRequest(http.MethodGet, http.Header{protocol.InternalUpstreamAddr: {"127.0.0.1:9000"}}),
 	} {
 		if objectFlightRequestKey("object", base) == objectFlightRequestKey("object", req) {
 			t.Errorf("%s did not change the object-flight key", name)
