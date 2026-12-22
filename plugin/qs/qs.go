@@ -9,31 +9,30 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/kelindar/bitmap"
 	configv1 "github.com/omalloc/tavern/api/defined/v1/plugin"
+	qsv1 "github.com/omalloc/tavern/api/defined/v1/qs"
 	storagev1 "github.com/omalloc/tavern/api/defined/v1/storage"
 	"github.com/omalloc/tavern/api/defined/v1/storage/object"
 	"github.com/omalloc/tavern/contrib/log"
+	pkgmetrics "github.com/omalloc/tavern/pkg/metrics"
 	"github.com/omalloc/tavern/pkg/x/runtime"
 	"github.com/omalloc/tavern/plugin"
-	pkgmetrics "github.com/omalloc/tavern/pkg/metrics"
 	"github.com/omalloc/tavern/server"
 	"github.com/omalloc/tavern/storage"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 )
 
 var _ configv1.Plugin = (*QsPlugin)(nil)
 
-type Graph struct {
-	Data      map[string]float64 `json:"data"`
-	HotUrls   []string           `json:"hot_urls"`
-	StartedAt int64              `json:"started_at"`
-}
+type Graph = qsv1.Graph
 
 type SimpleMetadata struct {
 	ID       string    `json:"id"`
@@ -63,12 +62,13 @@ type QsPlugin struct {
 	cancel       context.CancelFunc
 	stopCh       chan struct{}
 	smoothedData map[string]float64 // 存储平滑后的状态码指标
-	hotUrls      []string
+	hotUrls      [][]string
+	hotLimit     int
+	loadAvg      *load.AvgStat
 	cpuPercent   atomic.Uint32
 	memUsage     atomic.Uint64
 	memTotal     atomic.Uint64
-	diskUsage    atomic.Uint64
-	diskTotal    atomic.Uint64
+	disks        []qsv1.DiskUsage
 }
 
 func init() {
@@ -199,8 +199,12 @@ func (qs *QsPlugin) AddRouter(router *http.ServeMux) {
 			return
 		}
 
-		// send initial data
-		qs.touchOrStart()
+		limit, err := strconv.Atoi(r.URL.Query().Get("hot_limit"))
+		if err != nil || limit <= 0 {
+			limit = 10
+		}
+		limit = min(limit, 256)
+		qs.touchOrStart(limit)
 
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -210,22 +214,9 @@ func (qs *QsPlugin) AddRouter(router *http.ServeMux) {
 			case <-r.Context().Done():
 				return
 			case <-ticker.C:
-				qs.touchOrStart()
+				qs.touchOrStart(limit)
 
-				data := qs.collectRequestsCode()
-
-				qs.mu.RLock()
-				hotUrls := make([]string, len(qs.hotUrls))
-				copy(hotUrls, qs.hotUrls)
-				qs.mu.RUnlock()
-
-				g := Graph{
-					Data:      data,
-					StartedAt: runtime.BuildInfo.StartedAt,
-					HotUrls:   hotUrls,
-				}
-
-				buf, err := json.Marshal(g)
+				buf, err := json.Marshal(qs.graph(limit))
 				if err != nil {
 					continue
 				}
@@ -260,8 +251,11 @@ func (qs *QsPlugin) Stop(context.Context) error {
 }
 
 // touchOrStart starts the collectors if not running, or updates the last request time.
-func (qs *QsPlugin) touchOrStart() {
+func (qs *QsPlugin) touchOrStart(limit int) {
 	qs.lastReq.Store(time.Now().UnixNano())
+	qs.mu.Lock()
+	qs.hotLimit = max(qs.hotLimit, limit)
+	qs.mu.Unlock()
 	if qs.collect.Load() {
 		return
 	}
@@ -379,9 +373,18 @@ func (qs *QsPlugin) tickUsage(ctx context.Context) {
 			qs.cpuPercent.Store(uint32(percent[0]))
 		}
 
-		vmem, _ := mem.VirtualMemory()
-		qs.memUsage.Store(vmem.Used)
-		qs.memTotal.Store(vmem.Total)
+		avg, err := load.AvgWithContext(ctx)
+		if err != nil {
+			avg = nil
+		}
+		qs.mu.Lock()
+		qs.loadAvg = avg
+		qs.mu.Unlock()
+
+		if vmem, err := mem.VirtualMemory(); err == nil {
+			qs.memUsage.Store(vmem.Used)
+			qs.memTotal.Store(vmem.Total)
+		}
 	}
 
 	// collect once at the beginning
@@ -400,60 +403,64 @@ func (qs *QsPlugin) tickUsage(ctx context.Context) {
 }
 
 func (qs *QsPlugin) tickHotKeys(ctx context.Context) {
-
 	buckets := storage.Current().Buckets()
-
-	collectBucketMetrics := func() {
-		diskUsage := uint64(0)
-		diskTotal := uint64(0)
-
-		hotkeys := make([]string, 0, len(buckets)*10)
-		for _, bucket := range buckets {
-			if bucket.StoreType() == storagev1.TypeInMemory {
-				continue
-			}
-
-			usage, _ := disk.Usage(bucket.Path())
-			diskUsage += usage.Used
-			diskTotal += usage.Total
-
-			keys := bucket.TopK(10)
-
-			hotkeys = append(hotkeys, keys...)
-		}
-
-		qs.diskUsage.Store(diskUsage)
-		qs.diskTotal.Store(diskTotal)
-
-		qs.mu.Lock()
-		qs.hotUrls = hotkeys
-		qs.mu.Unlock()
-	}
-
-	// collect once at the beginning
-	collectBucketMetrics()
-
+	qs.collectBucketMetrics(buckets)
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
-			return
 		case <-qs.stopCh:
 			return
+		case <-ctx.Done():
+			return
 		case <-ticker.C:
-			collectBucketMetrics()
+			qs.collectBucketMetrics(buckets)
 		}
 	}
 }
 
-func (qs *QsPlugin) collectRequestsCode() map[string]float64 {
-	data := make(map[string]float64, len(qs.smoothedData)+5)
+func (qs *QsPlugin) collectBucketMetrics(buckets []storagev1.Bucket) {
+	// Share one TopK lookup per bucket across viewers in this sampling window.
+	qs.mu.Lock()
+	limit := max(10, qs.hotLimit)
+	qs.hotLimit = 0
+	qs.mu.Unlock()
 
+	hotkeys := make([][]string, 0, len(buckets))
+	disks := make([]qsv1.DiskUsage, 0, len(buckets))
+	seen := make(map[uint64]bool)
+	for _, bucket := range buckets {
+		if bucket.StoreType() == storagev1.TypeInMemory {
+			continue
+		}
+		hotkeys = append(hotkeys, bucket.TopK(limit))
+
+		// Buckets on the same filesystem share capacity but have separate hot keys.
+		path := bucket.Path()
+		var stat syscall.Stat_t
+		if err := syscall.Stat(path, &stat); err != nil || seen[uint64(stat.Dev)] {
+			continue
+		}
+		usage, err := disk.Usage(path)
+		if err != nil {
+			continue
+		}
+		seen[uint64(stat.Dev)] = true
+		disks = append(disks, qsv1.DiskUsage{Path: path, Used: usage.Used, Total: usage.Total})
+	}
+
+	qs.mu.Lock()
+	qs.disks = disks
+	qs.hotUrls = hotkeys
+	qs.mu.Unlock()
+}
+
+func (qs *QsPlugin) graph(limit int) Graph {
 	qs.mu.RLock()
 	defer qs.mu.RUnlock()
 
+	data := make(map[string]float64, len(qs.smoothedData)+8)
 	for code, smoothedValue := range qs.smoothedData {
 		switch code {
 		case "total":
@@ -472,12 +479,31 @@ func (qs *QsPlugin) collectRequestsCode() map[string]float64 {
 	}
 
 	data["cpu_percent"] = float64(qs.cpuPercent.Load())
+	if avg := qs.loadAvg; avg != nil {
+		data["load1"] = avg.Load1
+		data["load5"] = avg.Load5
+		data["load15"] = avg.Load15
+	}
 	data["mem_usage"] = float64(qs.memUsage.Load())
 	data["mem_total"] = float64(qs.memTotal.Load())
-	data["disk_usage"] = float64(qs.diskUsage.Load())
-	data["disk_total"] = float64(qs.diskTotal.Load())
+	var used, total uint64
+	for _, d := range qs.disks {
+		used += d.Used
+		total += d.Total
+	}
+	data["disk_usage"] = float64(used)
+	data["disk_total"] = float64(total)
 
-	return data
+	urls := make([]string, 0, len(qs.hotUrls)*limit)
+	for _, bucket := range qs.hotUrls {
+		urls = append(urls, bucket[:min(len(bucket), limit)]...)
+	}
+	return Graph{
+		Data:      data,
+		StartedAt: runtime.BuildInfo.StartedAt,
+		HotUrls:   urls,
+		Disks:     qs.disks,
+	}
 }
 
 func convRange(parts bitmap.Bitmap) string {
