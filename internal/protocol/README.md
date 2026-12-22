@@ -35,7 +35,10 @@ Internal trace key, value is 1 or 0, 1 mean enable trace, 0 mean disable trace
 
 ### InternalStoreUrl
 
-Set force store-url, value is string, like `http://example.com/somepath/app.apk`
+The `i-x-store-url` request header overrides the base cache key without changing the upstream URL.
+For example, `i-x-store-url: http://example.com/app.apk?v=2` keeps `?v=2` even when
+`include_query_in_cache_key` is disabled. Vary still distinguishes variants.
+Only allow trusted proxies to set this header.
 
 ### InternalSwapfile
 

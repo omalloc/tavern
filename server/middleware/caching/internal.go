@@ -345,11 +345,10 @@ func cloneRequest(req *http.Request) *http.Request {
 }
 
 func newObjectIDFromRequest(req *http.Request, vd string, includeQuery bool) (*object.ID, error) {
-	// option: cache-key include querystring
-	//
-	// TODO: get cache-key from frontend protocol rule.
+	if storeURL := req.Header.Get(protocol.InternalStoreUrl); storeURL != "" {
+		return object.NewVirtualID(storeURL, vd), nil
+	}
 
-	// or later default rule.
 	if includeQuery {
 		return object.NewVirtualID(req.URL.String(), vd), nil
 	}
