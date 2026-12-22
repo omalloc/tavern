@@ -153,8 +153,8 @@ func TestPartsReader_WriteTo_AllSuccess(t *testing.T) {
 	var buf bytes.Buffer
 	n, err := wt.WriteTo(&buf)
 
-	if err != io.EOF {
-		t.Fatalf("expected io.EOF after consuming all parts, got %v", err)
+	if err != nil {
+		t.Fatalf("unexpected error after consuming all parts: %v", err)
 	}
 	if n != 10 {
 		t.Fatalf("expected 10 bytes written, got %d", n)

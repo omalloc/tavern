@@ -92,7 +92,7 @@ func (r *RevalidateProcessor) Lookup(c *Caching, req *http.Request) (bool, error
 						time.Unix(hardTTL, 0).Format(time.DateTime))
 
 					// Trigger async revalidation in background
-					go r.asyncRevalidate(c, req)
+					go r.asyncRevalidate(c.cloneForBackground())
 				}
 			}
 
@@ -240,13 +240,14 @@ func (r *RevalidateProcessor) freshness(c *Caching, resp *http.Response) bool {
 }
 
 // asyncRevalidate performs background revalidation for fuzzy refresh
-func (r *RevalidateProcessor) asyncRevalidate(c *Caching, req *http.Request) {
+func (r *RevalidateProcessor) asyncRevalidate(c *Caching) {
 	// Create a background context with timeout
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Clone the request for background processing
-	bgReq := req.Clone(ctx)
+	c.ctx = ctx
+	c.req = c.req.WithContext(ctx)
+	bgReq := c.req.Clone(ctx)
 
 	// Set conditional headers for revalidation
 	if c.md.Headers.Get("ETag") != "" {

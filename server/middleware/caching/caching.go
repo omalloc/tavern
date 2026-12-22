@@ -293,21 +293,25 @@ func (c *Caching) lazilyRespond(req *http.Request, start, end int64) (*http.Resp
 }
 
 func (c *Caching) getUpstreamReader(fromByte, toByte uint64, async bool) (io.ReadCloser, error) {
-	// get from origin request header
-	rawRange := c.req.Header.Get("Range")
+	if c.fills == nil {
+		c.fills = &rangeFills{id: c.id}
+	}
+	sub := c.cloneForBackground()
+	rawRange := sub.req.Header.Get("Range")
 
 	// doSubRequest is parameterized by the union range so the flight group
 	// can expand the range to cover multiple concurrent callers.
 	doSubRequest := func(unionFrom, unionTo uint64) (*http.Response, error) {
 		newRange := fmt.Sprintf("bytes=%d-%d", unionFrom, unionTo)
-		subReq := c.req.Clone(context.Background())
+		// Vary selection still needs the original client headers on sub.req.
+		subReq := sub.req.Clone(context.Background())
 		subReq.Header.Set("Range", newRange)
 		subReq.Header.Del(protocol.ProtocolCacheStatusKey)
 
 		now := time.Now()
-		c.log.Debugf("getUpstreamReader doProxy[chunk]: begin: %s, rawRange: %s, newRange: %s", now, rawRange, newRange)
-		resp, err := c.doProxy(subReq, true)
-		c.log.Infof("getUpstreamReader doProxy[chunk]: timeCost: %s, rawRange: %s, newRange: %s", time.Since(now), rawRange, newRange)
+		sub.log.Debugf("getUpstreamReader doProxy[chunk]: begin: %s, rawRange: %s, newRange: %s", now, rawRange, newRange)
+		resp, err := sub.doProxy(subReq, true)
+		sub.log.Infof("getUpstreamReader doProxy[chunk]: timeCost: %s, rawRange: %s, newRange: %s", time.Since(now), rawRange, newRange)
 		if err != nil {
 			closeBody(resp)
 			return nil, err
@@ -315,7 +319,7 @@ func (c *Caching) getUpstreamReader(fromByte, toByte uint64, async bool) (io.Rea
 		// 206 Partial Content is expected for range requests.
 		// If we get a different status code, it may indicate an issue with the upstream response.
 		if resp.StatusCode != http.StatusPartialContent {
-			c.log.Warnf("getUpstreamReader doProxy[chunk]: status code: %d, bod size: %d", resp.StatusCode, resp.ContentLength)
+			sub.log.Warnf("getUpstreamReader doProxy[chunk]: status code: %d, bod size: %d", resp.StatusCode, resp.ContentLength)
 			return resp, xhttp.NewBizError(resp.StatusCode, resp.Header)
 		}
 		return resp, nil
@@ -519,6 +523,21 @@ func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuc
 		return epart
 	}()
 
+	// Merge before the completion check and serialize index writes from sibling fills.
+	updateChunks := func(store bool) {
+		if f := c.fills; f != nil && f.id == c.id && !c.fileChanged {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.chunks) > 0 {
+				c.md.Chunks.Or(f.chunks)
+			}
+			f.chunks = c.md.Chunks.Clone(&f.chunks)
+		}
+		if store {
+			_ = c.bucket.Store(c.req.Context(), c.md)
+		}
+	}
+
 	writerBuffer := func(buf []byte, index uint32, current uint64, eof bool) error {
 		if !c.cacheable {
 			return nil
@@ -575,9 +594,8 @@ func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuc
 		// save slice chunk
 		c.md.Chunks.Set(index)
 
-		if !c.opt.AsyncFlushChunk {
-			// store chunk now.
-			_ = c.bucket.Store(c.req.Context(), c.md)
+		if !c.opt.AsyncFlushChunk || eof {
+			updateChunks(!c.opt.AsyncFlushChunk)
 		}
 
 		cacheChunkWriteTotal.With(prometheus.Labels{"result": "success", "store_type": c.bucket.StoreType()}).Inc()
@@ -596,7 +614,7 @@ func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuc
 
 		if c.opt.AsyncFlushChunk {
 			// store chunk with last eof event.
-			_ = c.bucket.Store(c.req.Context(), c.md)
+			updateChunks(true)
 		}
 
 	}

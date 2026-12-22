@@ -20,6 +20,13 @@ func HandlePProf(c *conf.ServerPProf, r *http.ServeMux) {
 	r.HandleFunc("/debug/pprof/profile", basicAuth(pprof.Profile))
 	r.HandleFunc("/debug/pprof/symbol", basicAuth(pprof.Symbol))
 	r.HandleFunc("/debug/pprof/trace", basicAuth(pprof.Trace))
+	r.HandleFunc("/debug/allocs", basicAuth(pprof.Handler("allocs").ServeHTTP))
+	r.HandleFunc("/debug/block", basicAuth(pprof.Handler("block").ServeHTTP))
+	r.HandleFunc("/debug/goroutine", basicAuth(pprof.Handler("goroutine").ServeHTTP))
+	r.HandleFunc("/debug/heap", basicAuth(pprof.Handler("heap").ServeHTTP))
+	r.HandleFunc("/debug/mutex", basicAuth(pprof.Handler("mutex").ServeHTTP))
+	r.HandleFunc("/debug/threadcreate", basicAuth(pprof.Handler("threadcreate").ServeHTTP))
+	r.HandleFunc("/debug/goroutineleak", basicAuth(pprof.Handler("goroutineleak").ServeHTTP))
 }
 
 // basicAuth is a middleware function that enforces HTTP Basic Authentication for a given handler function.

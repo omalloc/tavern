@@ -87,6 +87,7 @@ docs/
 | 文档 / Document | 说明 / Description |
 |:---|:---|
 | [PURGE 设计 / PURGE Design](./purge.md) | PURGE 缓存清除的完整设计、配置和流程 |
+| [Upstream 模块设计 / Upstream Design](./tavern/upstream-design.md) | 回 Gateway、父缓存与源站的路由、故障转移和请求合并提案 |
 | [CDN 缓存分析 / CDN Cache Analysis](./cdn-cache-analysis.md) | Tavern vs Squid vs ATS 对比分析 |
 | [系统设计规格 / System Design Spec](./superpowers/specs/2026-06-09-tavern-cdn-documentation-design.md) | 本文档集的设计规格 |
 | [实施计划 / Implementation Plan](./superpowers/plans/2026-06-09-tavern-cdn-documentation.md) | 文档集实施的计划 |

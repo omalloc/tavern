@@ -69,17 +69,8 @@ func (r *partsReader) Read(p []byte) (n int, err error) {
 // WriteTo implements io.WriterTo, using io.Copy on each remaining part for efficient
 // forwarding (avoids an extra copy through the Read buffer).
 func (r *partsReader) WriteTo(w io.Writer) (n int64, err error) {
-	if r.index == len(r.R) {
-		return 0, nil
-	}
-
-	var (
-		nn  int64
-		rrs = r.R[r.index:]
-	)
-
-	for _, reader := range rrs {
-		nn, err = io.Copy(w, reader)
+	for _, reader := range r.R[r.index:] {
+		nn, err := io.Copy(w, reader)
 		n += nn
 
 		r.index++
@@ -88,17 +79,11 @@ func (r *partsReader) WriteTo(w io.Writer) (n int64, err error) {
 		}
 
 		if err != nil {
-			if err != io.EOF {
-				return n, err
-			}
-			return
-		}
-
-		if r.index == len(r.R) {
-			err = io.EOF
+			return n, err
 		}
 	}
-	return
+	// io.Copy forwards WriteTo's error directly, including to an outer partsReader.
+	return n, nil
 }
 
 // Close closes every remaining open part and the optional closer, collecting errors

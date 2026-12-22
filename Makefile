@@ -29,6 +29,10 @@ install:
 build:
 	@env CGO_ENABLED=0 go build ${LDFLAGS} -o bin/tavern .
 
+.PHONY: buildx86
+buildx86:
+	@env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags ${LDFLAGS} -o bin/tavern .
+
 .PHONY: generate
 generate:
 	@go generate ./...

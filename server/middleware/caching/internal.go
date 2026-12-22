@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/kelindar/bitmap"
 	"github.com/omalloc/proxy/selector"
 
 	"github.com/omalloc/tavern/api/defined/v1/storage"
@@ -47,6 +48,7 @@ type Caching struct {
 	bucket       storage.Bucket
 	proxyClient  proxy.Proxy
 	chunkFlight  *ChunkFlightGroup
+	fills        *rangeFills
 	cacheStatus  storage.CacheStatus
 	cacheable    bool
 	hit          bool
@@ -55,6 +57,24 @@ type Caching struct {
 	fileChanged  bool
 	noContentLen bool // noContentLen indicates whether the content length is omitted in the HTTP response.
 	migration    bool // cache migration
+}
+
+// Range fills share only the completed chunks for this response.
+type rangeFills struct {
+	mu     sync.Mutex
+	id     *object.ID
+	chunks bitmap.Bitmap
+}
+
+// Snapshot mutable request state before handing it to a background goroutine.
+func (c *Caching) cloneForBackground() *Caching {
+	clone := *c
+	clone.req = c.req.Clone(c.req.Context())
+	clone.md = c.md.Clone()
+	if c.rootmd != nil {
+		clone.rootmd = c.rootmd.Clone()
+	}
+	return &clone
 }
 
 func (c *Caching) markCacheStatus(start, end int64) {
@@ -115,6 +135,7 @@ func (c *Caching) reset() {
 	c.id = nil
 	c.md = nil
 	c.rootmd = nil
+	c.fills = nil
 	c.cacheable = false
 	c.hit = false
 	c.prefetch = false
