@@ -167,8 +167,11 @@ func byteGauge(used, total float64, width int, color ansi.BasicColor) string {
 	if total <= 0 {
 		return " —"
 	}
-	detail := fmt.Sprintf(" | %s / %s", humanize.Bytes(uint64(max(0, used))), humanize.Bytes(uint64(total)))
-	return gauge(used/total*100, detail, width, color)
+	sizes := humanize.Bytes(uint64(max(0, used))) + " / " + humanize.Bytes(uint64(total))
+	if width < len(sizes)+len("100% | ") {
+		sizes = strings.ReplaceAll(sizes, " ", "")
+	}
+	return gauge(used/total*100, " | "+sizes, width, color)
 }
 
 func gauge(pct float64, detail string, width int, color ansi.BasicColor) string {
@@ -194,14 +197,17 @@ func (m *dashboard) diskRows(data map[string]float64, width, count int) (string,
 	if len(m.disks) <= 1 {
 		// Older servers only send the aggregate fields.
 		used, total := data["disk_usage"], data["disk_total"]
-		if len(m.disks) == 1 {
-			used, total = float64(m.disks[0].Used), float64(m.disks[0].Total)
-		}
-		prefix := ""
+		prefix, io := "", ""
 		if m.compact() {
 			prefix = " Disk   "
 		}
-		return title, []string{prefix + byteGauge(used, total, width-len(prefix), ansi.Yellow)}
+		width -= len(prefix)
+		if len(m.disks) == 1 {
+			d := m.disks[0]
+			used, total = float64(d.Used), float64(d.Total)
+			io = m.ioLabel(d.Path, width)
+		}
+		return title, []string{prefix + byteGauge(used, total, width-ansi.StringWidth(io), ansi.Yellow) + io}
 	}
 
 	end := m.diskOffset + count
@@ -212,14 +218,30 @@ func (m *dashboard) diskRows(data map[string]float64, width, count int) (string,
 	}
 	rows := make([]string, count)
 	for i, d := range m.disks[m.diskOffset:end] {
-		rows[i] = diskLine(d, width)
+		io := m.ioLabel(d.Path, width)
+		rows[i] = diskLine(d, width-ansi.StringWidth(io)) + io
 	}
 	return title, rows
 }
 
+func (m *dashboard) ioLabel(path string, width int) string {
+	if m.sampler == nil {
+		return ""
+	}
+	label := " IOUtil"
+	if width < 42 {
+		label = " IO"
+	}
+	value := "—"
+	if pct, ok := m.sampler.util[path]; ok {
+		value = fmt.Sprintf("%.1f%%", pct)
+	}
+	return label + fmt.Sprintf(" %6s", value)
+}
+
 func diskLine(d qsv1.DiskUsage, width int) string {
 	path := singleLine(d.Path)
-	nameWidth := min(18, width/4)
+	nameWidth := min(18, max(7, width/4))
 	if n := ansi.StringWidth(path); n > nameWidth {
 		path = ansi.TruncateLeft(path, n-nameWidth+1, "…")
 	}
@@ -235,8 +257,11 @@ func diskLine(d qsv1.DiskUsage, width int) string {
 	} else if pct >= 80 {
 		color = warn
 	}
-	sizes := strings.ReplaceAll(humanize.Bytes(d.Used)+"/"+humanize.Bytes(d.Total), " ", "")
-	detail := fmt.Sprintf("%3d%% %13s", int(pct), sizes)
+	detail := fmt.Sprintf("%3d%%", int(pct))
+	if width-nameWidth >= 21 {
+		sizes := strings.ReplaceAll(humanize.Bytes(d.Used)+"/"+humanize.Bytes(d.Total), " ", "")
+		detail += fmt.Sprintf(" %13s", sizes)
+	}
 	cells := max(0, width-ansi.StringWidth(path)-len(detail)-3)
 	filled := int(pct*float64(cells)/100 + 0.5)
 	bar := color.Styled(strings.Repeat("█", filled)) + dim.Styled(strings.Repeat("░", cells-filled))

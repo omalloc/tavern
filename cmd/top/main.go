@@ -61,6 +61,8 @@ type dashboard struct {
 	offset        int
 	disks         []qsv1.DiskUsage
 	diskOffset    int
+	source        sourceMsg
+	sampler       *diskSampler
 }
 
 type refreshMsg struct{}
@@ -88,17 +90,28 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+	case sourceMsg:
+		m.source = msg
 	case *Graph:
 		m.latest = msg
-		if m.graph == nil || m.err != nil {
+		if m.graph == nil || m.err != nil || m.source.local != (m.sampler != nil) {
+			m.sampler = nil
+			if m.source.local {
+				m.sampler = &diskSampler{ctx: m.source.ctx}
+			}
 			m.refresh()
+			cmd = m.sampleIO()
 		}
 		m.err = nil
 	case disconnectedMsg:
 		m.err = msg.err
+		m.sampler = nil
 	case refreshMsg:
 		m.refresh()
-		cmd = m.Init()
+		cmd = tea.Batch(m.Init(), m.sampleIO())
+	case ioUtilMsg:
+		msg.sampler.busy = false
+		msg.sampler.util = msg.values
 	}
 	diskRows, hotRows := m.layout()
 	m.diskOffset = max(0, min(m.diskOffset, len(m.disks)-diskRows))

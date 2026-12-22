@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"time"
@@ -20,9 +22,21 @@ type Graph = qsv1.Graph
 
 type disconnectedMsg struct{ err error }
 
+type sourceMsg struct {
+	ctx   context.Context
+	local bool
+}
+
 func subscription(req *http.Request, send func(tea.Msg)) func(int) {
 	var limit int
 	var cancel context.CancelFunc
+	// Only match cache paths against local disks when the SSE peer is local.
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		src, _ := info.Conn.LocalAddr().(*net.TCPAddr)
+		dst, _ := info.Conn.RemoteAddr().(*net.TCPAddr)
+		local := dst != nil && (dst.IP.IsLoopback() || src != nil && src.IP.Equal(dst.IP))
+		send(sourceMsg{ctx: req.Context(), local: local})
+	}}
 	return func(rows int) {
 		if rows <= limit {
 			return
@@ -34,7 +48,7 @@ func subscription(req *http.Request, send func(tea.Msg)) func(int) {
 		limit = max(10, rows*2)
 		ctx, stop := context.WithCancel(req.Context())
 		cancel = stop
-		r := req.Clone(ctx)
+		r := req.Clone(httptrace.WithClientTrace(ctx, trace))
 		query := r.URL.Query()
 		query.Set("hot_limit", strconv.Itoa(limit))
 		r.URL.RawQuery = query.Encode()

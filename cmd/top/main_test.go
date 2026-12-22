@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	qsv1 "github.com/omalloc/tavern/api/defined/v1/qs"
+	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/stretchr/testify/require"
 )
 
@@ -156,7 +157,12 @@ func TestHotURLsFollowWindow(t *testing.T) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
 	require.NoError(t, err)
-	m := &dashboard{subscribe: subscription(req, func(tea.Msg) {})}
+	sources := make(chan sourceMsg, 3)
+	m := &dashboard{subscribe: subscription(req, func(msg tea.Msg) {
+		if source, ok := msg.(sourceMsg); ok {
+			sources <- source
+		}
+	})}
 	graph := &Graph{}
 	for i := range 60 {
 		graph.HotUrls = append(graph.HotUrls, fmt.Sprintf("/%d@@12:00@@1", i))
@@ -171,11 +177,66 @@ func TestHotURLsFollowWindow(t *testing.T) {
 			select {
 			case limit := <-requests:
 				require.Equal(t, fmt.Sprint(step.limit), limit)
+				require.NotEmpty(t, sources)
+				require.True(t, (<-sources).local)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
 		}
 	}
+}
+
+func TestDiskIOUtilization(t *testing.T) {
+	s := diskSampler{}
+	devices := map[string]string{"/cache1": "sda", "/cache2": "sdb", "/cache3": "sda"}
+	now := time.Now()
+	sample := func(a, b uint64) map[string]float64 {
+		now = now.Add(250 * time.Millisecond)
+		return s.utilization(now, devices, map[string]disk.IOCountersStat{
+			"sda": {IoTime: a}, "sdb": {IoTime: b},
+		})
+	}
+	require.Empty(t, sample(1000, 500))
+	require.Equal(t, map[string]float64{"/cache1": 12.4, "/cache2": 0, "/cache3": 12.4}, sample(1031, 500))
+	require.Equal(t, map[string]float64{"/cache2": 100}, sample(1, 900))
+	now = now.Add(time.Second)
+	require.Empty(t, s.utilization(now, devices, nil))
+	require.Empty(t, sample(10, 1000))
+}
+
+func TestDiskIOView(t *testing.T) {
+	m := &dashboard{interval: time.Second}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	m.Update(sourceMsg{ctx: t.Context(), local: true})
+	disks := []qsv1.DiskUsage{
+		{Path: "/cache1", Used: 99, Total: 100},
+		{Path: "/cache2", Used: 100, Total: 100},
+	}
+	_, cmd := m.Update(&Graph{Disks: disks})
+	require.NotNil(t, cmd)
+	require.Nil(t, m.sampleIO(), "a slow sample must not overlap the next one")
+	require.Contains(t, ansi.Strip(m.View().Content), "IOUtil      —")
+	m.Update(ioUtilMsg{m.sampler, map[string]float64{"/cache1": 0, "/cache2": 70.5}})
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	require.Contains(t, lines[10], "/cache2")
+	require.Contains(t, lines[10], "IOUtil  70.5%")
+	require.Contains(t, lines[11], "IOUtil   0.0%")
+
+	m.Update(&Graph{Disks: disks[:1]})
+	m.Update(refreshMsg{})
+	require.Contains(t, ansi.Strip(m.View().Content), "99% | 99 B / 100 B")
+	require.Contains(t, ansi.Strip(m.View().Content), "IOUtil   0.0%")
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 13})
+	require.Contains(t, ansi.Strip(m.View().Content), "IO   0.0%")
+	old := m.sampler
+	m.Update(disconnectedMsg{io.EOF})
+	m.Update(&Graph{Disks: disks[:1]})
+	m.Update(ioUtilMsg{old, map[string]float64{"/cache1": 88}})
+	require.Contains(t, ansi.Strip(m.View().Content), "IO      —")
+	m.Update(sourceMsg{ctx: t.Context(), local: false})
+	m.Update(&Graph{Disks: disks[:1]})
+	require.Nil(t, m.sampleIO())
+	require.NotContains(t, ansi.Strip(m.View().Content), " IO ")
 }
 
 func TestDiskLayout(t *testing.T) {
@@ -229,18 +290,21 @@ func TestDiskLayout(t *testing.T) {
 
 func TestManyDisks(t *testing.T) {
 	m := &dashboard{}
+	m.Update(sourceMsg{ctx: t.Context(), local: true})
 	g := &Graph{}
 	for i := range 40 {
 		g.Disks = append(g.Disks, qsv1.DiskUsage{Path: fmt.Sprintf("/缓存/\n\x1b[2J磁盘%02d", i), Used: 1, Total: 10})
 		g.HotUrls = append(g.HotUrls, "/item@@12:00@@1")
 	}
 	m.Update(g)
+	m.Update(ioUtilMsg{m.sampler, map[string]float64{g.Disks[0].Path: 100}})
 	for _, size := range []tea.WindowSizeMsg{
 		{Width: 40, Height: 13}, {Width: 64, Height: 15},
 		{Width: 80, Height: 24}, {Width: 130, Height: 48},
 	} {
 		m.Update(size)
 		content := m.View().Content
+		require.Contains(t, content, "100.0%")
 		require.NotContains(t, content, "\x1b[2J")
 		require.Contains(t, content, "PgUp/PgDn")
 		require.Contains(t, content, "ReqCount=")
