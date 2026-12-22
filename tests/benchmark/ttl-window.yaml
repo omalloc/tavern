@@ -1,0 +1,24 @@
+# Fill in numerical order, wait for the short TTL, then probe without refilling.
+seed: 42
+target:
+  dial: 127.0.0.1:18084
+  host: bench.example.test
+  timeout: 10s
+  metrics: true
+workload:
+  mode: ttl_window
+  size_bytes: 1024
+origin:
+  url: http://127.0.0.1:18085
+  max_age_seconds: 3600
+  ttl_window:
+    start_percent: 60
+    end_percent: 90
+    seconds: 2
+load:
+  mode: count
+  requests: 100000
+  max_inflight: 48
+checks:
+  body_sample_fraction: 1
+  max_error_fraction: 0

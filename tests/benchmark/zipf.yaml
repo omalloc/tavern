@@ -1,0 +1,25 @@
+# Cold start, then measure a heavy-tailed working set from the same seed.
+seed: 42
+target:
+  dial: 127.0.0.1:18080
+  host: bench.example.test
+  metrics: true
+workload:
+  mode: zipf
+  objects: 200000
+  exponent: 1.1
+  size_bytes: 4096
+origin:
+  url: http://127.0.0.1:18081
+load:
+  mode: open
+  qps_steps: [1000]
+  settle: 2s
+  measure: 10s
+  max_inflight: 128
+checks:
+  min_sent_fraction: 0.99
+  min_window_success_fraction: 0.99
+  max_error_fraction: 0.001
+  max_p99: 50ms
+  body_sample_fraction: 0.05

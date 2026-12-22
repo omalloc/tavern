@@ -17,6 +17,7 @@ import (
 	"github.com/omalloc/tavern/api/defined/v1/storage/object"
 	"github.com/omalloc/tavern/contrib/log"
 	"github.com/omalloc/tavern/pkg/algorithm/lru"
+	"github.com/omalloc/tavern/storage/bucket"
 	"github.com/omalloc/tavern/storage/indexdb"
 )
 
@@ -345,9 +346,16 @@ func (m *memoryBucket) makeRoom(ctx context.Context, hash object.IDHash, extra u
 				log.Context(ctx).Warnf("demote %s failed: %v", md.ID.Key(), err)
 			}
 		}
-		if m.cache.Has(key) {
+		if victim := m.cache.Peek(key); victim != nil {
+			reason := "object_limit"
+			if extra > m.maxSize-m.used {
+				reason = "size_limit"
+			}
 			if err := m.discard(ctx, key); err != nil {
 				return err
+			}
+			if victim.stored {
+				bucket.Evictions.WithLabelValues(m.ID(), reason).Inc()
 			}
 		}
 	}

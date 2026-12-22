@@ -25,6 +25,7 @@ import (
 	"github.com/omalloc/tavern/pkg/algorithm/heavykeeper"
 	"github.com/omalloc/tavern/pkg/algorithm/lru"
 	"github.com/omalloc/tavern/pkg/iobuf"
+	"github.com/omalloc/tavern/storage/bucket"
 	"github.com/omalloc/tavern/storage/indexdb"
 	"github.com/omalloc/tavern/storage/internal/lifecycle"
 )
@@ -134,7 +135,7 @@ func (d *diskBucket) evict() {
 	discard := func(evicted lru.Eviction[object.IDHash, storage.Mark]) {
 		fd := evicted.Key.WPath(d.path)
 		clog.Debugf("evict file %s, last-access %d", fd, evicted.Value.LastAccess())
-		cacheEvictionsTotal.WithLabelValues(d.ID(), "lru").Inc()
+		bucket.Evictions.WithLabelValues(d.ID(), "lru").Inc()
 		_ = d.DiscardWithHash(context.Background(), evicted.Key)
 	}
 
@@ -155,7 +156,7 @@ func (d *diskBucket) evict() {
 						discard(evicted)
 						continue
 					}
-					cacheEvictionsTotal.WithLabelValues(d.ID(), "demote").Inc()
+					bucket.Evictions.WithLabelValues(d.ID(), "demote").Inc()
 					continue
 				}
 

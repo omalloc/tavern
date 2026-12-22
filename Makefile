@@ -41,6 +41,7 @@ generate:
 toolchain:
 	@env CGO_ENABLED=0 go build ${LDFLAGS} -o bin/tq cmd/tq/main.go
 	@env CGO_ENABLED=0 go build ${LDFLAGS} -o bin/ttop ./cmd/top
+	@env CGO_ENABLED=0 go build ${LDFLAGS} -o bin/tbench ./cmd/tbench
 
 .PHONY: run
 run:

@@ -61,6 +61,7 @@ docs/
 | 中间件链是怎么工作的？ | [Tavern 架构文档 - 中间件链](./tavern/03-architecture.md#3-中间件链--middleware-chain) |
 | 缓存怎么存取？ | [Tavern 架构文档 - 缓存中间件](./tavern/03-architecture.md#4-缓存中间件深度分析--caching-middleware-deep-dive) |
 | 存储层架构是什么？ | [Tavern 架构文档 - 存储层](./tavern/03-architecture.md#5-存储层架构--storage-layer-architecture) |
+| 如何压测缓存命中率、QPS 和回源流量？ | [Tavern 命中率与 QPS 压测设计](./tavern-bench-design.md) |
 | PURGE 怎么实现？ | [PURGE 设计文档](./purge.md) + [Tavern 架构 - PURGE](./tavern/03-architecture.md#55-purge-流程详解--purge-flow-detail) |
 | Gateway 怎么配置？ | [Gateway 项目文档 - 快速开始](./gateway/01-project.md#3-快速开始--quick-start) |
 | L1 和 L3 怎么在一个 Nginx 里工作？ | [Gateway 架构文档 - TR-LAYER 分发](./gateway/03-architecture.md#2-tr-layer-分发机制--tr-layer-dispatch-mechanism) |
@@ -89,6 +90,7 @@ docs/
 | [PURGE 设计 / PURGE Design](./purge.md) | PURGE 缓存清除的完整设计、配置和流程 |
 | [Upstream 模块设计 / Upstream Design](./tavern/upstream-design.md) | 回 Gateway、父缓存与源站的路由、故障转移和请求合并提案 |
 | [CDN 缓存分析 / CDN Cache Analysis](./cdn-cache-analysis.md) | Tavern vs Squid vs ATS 对比分析 |
+| [Tavern 压测设计 / Tavern Benchmark Design](./tavern-bench-design.md) | 流量模型、命中率与回源统计、可持续 QPS 测量和回归场景 |
 | [系统设计规格 / System Design Spec](./superpowers/specs/2026-06-09-tavern-cdn-documentation-design.md) | 本文档集的设计规格 |
 | [实施计划 / Implementation Plan](./superpowers/plans/2026-06-09-tavern-cdn-documentation.md) | 文档集实施的计划 |
 

@@ -9,11 +9,15 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/andybalholm/brotli"
 
+	"github.com/omalloc/tavern/internal/bench"
+	"github.com/omalloc/tavern/internal/bench/origin"
 	"github.com/omalloc/tavern/pkg/iobuf"
 	"github.com/omalloc/tavern/pkg/x/http/rangecontrol"
 	"github.com/omalloc/tavern/tests/mockserver/middleware/cachecontrol"
@@ -24,20 +28,37 @@ const bufSize = 10 << 20 // 10M
 
 var (
 	flagPort int
-	buf      = make([]byte, bufSize)
+	buf      []byte
 )
 
 func init() {
 	flag.IntVar(&flagPort, "p", 8000, "usage port")
 
 	log.SetPrefix(fmt.Sprintf("mockserver(%d): ", os.Getpid()))
-
-	_, _ = rand.Read(buf)
 }
 
 func main() {
+	scenario := flag.String("bench", "", "serve only tbench traffic using origin.url from this scenario")
 	flag.Parse()
 
+	if *scenario != "" {
+		cfg, err := bench.LoadFile(*scenario)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		u, _ := url.Parse(cfg.Origin.URL)
+		srv := &http.Server{Addr: u.Host, Handler: origin.New(cfg), ReadHeaderTimeout: 5 * time.Second}
+		fmt.Fprintln(os.Stderr, "Benchmark origin listening on", srv.Addr)
+		if err := srv.ListenAndServe(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	buf = make([]byte, bufSize)
+	_, _ = rand.Read(buf)
 	mux := http.NewServeMux()
 
 	mux.Handle("/path/to/", http.StripPrefix("/path/to", http.FileServer(http.Dir("./files"))))

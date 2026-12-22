@@ -15,6 +15,12 @@ var (
 		Help:      "The total number of cache requests by status and store type",
 	}, []string{"cache_status", "store_type"})
 
+	cacheExpiredDiscardsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: pkgmetrics.Namespace,
+		Name:      "cache_expired_discards_total",
+		Help:      "Expired objects discarded on lookup without conditional revalidation",
+	}, []string{"store_type"})
+
 	// cacheChunkWriteTotal tracks chunk write outcomes during cache fill.
 	// Labels: result (success/failed), store_type
 	cacheChunkWriteTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -43,6 +49,7 @@ var (
 func init() {
 	prometheus.MustRegister(
 		cacheRequestTotal,
+		cacheExpiredDiscardsTotal,
 		cacheChunkWriteTotal,
 		cacheFlushFailedTotal,
 		cacheFillrangeTotal,

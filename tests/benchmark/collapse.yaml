@@ -1,0 +1,20 @@
+# One concurrent wave to a single, previously unseen key.
+seed: 42
+target:
+  dial: 127.0.0.1:18080
+  host: bench.example.test
+  metrics: true
+workload:
+  mode: uniform
+  objects: 1
+  size_bytes: 4096
+origin:
+  url: http://127.0.0.1:18081
+load:
+  mode: count
+  requests: 100
+  max_inflight: 100
+checks:
+  max_error_fraction: 0
+  origin_requests: 1
+  body_sample_fraction: 1

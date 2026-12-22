@@ -1,0 +1,32 @@
+seed: 42
+target:
+  dial: 127.0.0.1:18080
+  host: bench.example.test
+  timeout: 3s
+  metrics: true
+workload:
+  mode: fixed_mix
+  method: GET
+  hot_keys: 1000
+  hot_fraction: 0.90
+  cold_keys: unique
+  size_bytes: 4096
+  warmup: all_hot
+origin:
+  url: http://127.0.0.1:18081
+  max_age_seconds: 3600
+  delay: 0s
+load:
+  mode: open
+  qps_steps: [500, 1000, 2000]
+  settle: 1s
+  measure: 5s
+  max_inflight: 128
+  repetitions: 2
+checks:
+  min_sent_fraction: 0.99
+  min_window_success_fraction: 0.99
+  max_error_fraction: 0.001
+  max_p99: 50ms
+  max_hit_deviation_pp: 1
+  body_sample_fraction: 0.01

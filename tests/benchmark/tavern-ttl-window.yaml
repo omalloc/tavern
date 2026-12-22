@@ -1,0 +1,48 @@
+strict: true
+pidfile: /tmp/tavern-ttl-window.pid
+logger:
+  level: warn
+server:
+  addr: 127.0.0.1:18084
+  read_timeout: 60s
+  write_timeout: 60s
+  idle_timeout: 90s
+  read_header_timeout: 5s
+  pprof:
+    username: bench
+    password: local-only
+  access_log:
+    enabled: false
+  middleware:
+    - name: recovery
+      options:
+        fail_count_threshold: 20
+        fail_window: 60
+    - name: caching
+      options:
+        fuzzy_refresh: false
+        collapsed_request: false
+        collapsed_request_wait_timeout: 1ms
+        include_query_in_cache_key: true
+        async_flush_chunk: false
+plugin:
+  - name: qs-plugin
+    options: {}
+storage:
+  driver: native
+  db_type: pebble
+  db_path: index
+  selection_policy: hashring
+  slice_size: 1048576
+  diraware:
+    enabled: false
+  migration:
+    enabled: false
+  buckets:
+    - path: inmemory
+      driver: memory
+      max_object_limit: 200000
+      max_size_bytes: 536870912
+upstream:
+  address:
+    - http://127.0.0.1:18085

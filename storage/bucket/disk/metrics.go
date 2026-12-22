@@ -23,14 +23,6 @@ var (
 		Help:      "The total number of bytes read/written to disk by bucket",
 	}, []string{"bucket", "direction"})
 
-	// cacheEvictionsTotal counts cache eviction events by bucket and reason.
-	// Labels: bucket, reason (lru/demote/discard)
-	cacheEvictionsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: pkgmetrics.Namespace,
-		Name:      "cache_evictions_total",
-		Help:      "The total number of cache evictions by bucket and reason",
-	}, []string{"bucket", "reason"})
-
 	// cacheMigrationTotal tracks object migration between storage tiers.
 	// Labels: bucket, direction (promote/demote)
 	cacheMigrationTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -52,7 +44,6 @@ func init() {
 	prometheus.MustRegister(
 		indexdbOperationDuration,
 		diskIOBytesTotal,
-		cacheEvictionsTotal,
 		cacheMigrationTotal,
 		cacheObjectsGauge,
 	)

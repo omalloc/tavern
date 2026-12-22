@@ -15,6 +15,7 @@ __debug_bin*
 logs/
 tests/**/*.bin
 tests/mockserver/mockserver
+/tbench-????????-??????.???/
 
 # Code coverage profiles and other test artifacts
 *.out

@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://tavern.omalloc.com/">
-    <img src="docs/dist/app_banner.png" alt="Tavern HTTP 缓存" width="100%">
+    <img src="docs/dist/app_banner_v2.png" alt="Tavern HTTP 缓存" width="100%">
   </a>
 </p>
 

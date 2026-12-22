@@ -127,6 +127,8 @@ func (r *RevalidateProcessor) Lookup(c *Caching, req *http.Request) (bool, error
 	if discardErr := c.bucket.DiscardWithMessage(req.Context(), c.id, "revalidate cache with expired"); discardErr != nil {
 		c.log.Errorf("cache revalidate storage error when discarding of object's data: %s, err: %s",
 			c.id.Key(), discardErr)
+	} else {
+		cacheExpiredDiscardsTotal.WithLabelValues(c.bucket.StoreType()).Inc()
 	}
 
 	return false, nil

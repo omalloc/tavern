@@ -1,0 +1,29 @@
+# Serial accounting check. Only the 100 cold GETs should reach the origin.
+seed: 42
+target:
+  dial: 127.0.0.1:18080
+  host: bench.example.test
+  timeout: 3s
+  metrics: true
+workload:
+  mode: fixed_mix
+  method: GET
+  hot_keys: 100
+  hot_fraction: 0.90
+  cold_keys: unique
+  size_bytes: 4096
+  warmup: all_hot
+origin:
+  url: http://127.0.0.1:18081
+  max_age_seconds: 3600
+  delay: 0s
+load:
+  mode: count
+  requests: 1000
+  max_inflight: 1
+checks:
+  min_sent_fraction: 1
+  max_error_fraction: 0
+  max_hit_deviation_pp: 0
+  body_sample_fraction: 1
+  origin_requests: 100

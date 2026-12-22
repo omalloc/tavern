@@ -1,0 +1,21 @@
+# Two passes over the same 100,000 keys. Use a fresh tavern-eviction.yaml.
+seed: 42
+target:
+  dial: 127.0.0.1:18082
+  host: bench.example.test
+  timeout: 10s
+  metrics: true
+workload:
+  mode: eviction
+  size_bytes: 1024
+origin:
+  url: http://127.0.0.1:18083
+  max_age_seconds: 3600
+load:
+  mode: count
+  requests: 100000
+  max_inflight: 48
+checks:
+  resident_objects: 70000
+  body_sample_fraction: 1
+  max_error_fraction: 0
