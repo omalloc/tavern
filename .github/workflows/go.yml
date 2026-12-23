@@ -1,23 +1,22 @@
-# This workflow will build a golang project
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-go
-
 name: Go
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["**"]
   pull_request:
     branches: [ "main" ]
 
-jobs:
+permissions:
+  contents: read
 
+jobs:
   build:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v6
       with:
         go-version-file: go.mod
 
@@ -26,14 +25,53 @@ jobs:
 
     - name: Run CacheServer
       run: |
-        ./bin/tavern -c ./tests/config.test.yaml 2>&1 &
-        sleep 2
-        echo "CacheServer is running"
+        ./bin/tavern -c ./tests/config.test.yaml > tavern.log 2>&1 &
+        pid=$!
+        for _ in {1..30}; do
+          kill -0 "$pid" || break
+          if curl -fs --max-time 2 --unix-socket /tmp/tavern.sock http://localhost/healthz/readiness-probe; then
+            exit 0
+          fi
+          sleep 1
+        done
+        tail -50 tavern.log
+        exit 1
 
     - name: Test
-      run: go test -count=1 -v -coverprofile=coverage.txt ./...
+      id: test
+      shell: bash
+      run: |
+        trap 'echo "duration=$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
+        go test -count=1 -json -coverprofile=coverage.txt ./... > test-results.json 2> test-stderr.log
+
+    - name: Summarize tests
+      if: always()
+      env:
+        TEST_OUTCOME: ${{ steps.test.outcome }}
+        TEST_SECONDS: ${{ steps.test.outputs.duration }}
+      run: |
+        python3 .github/scripts/test-report.py > test-summary.md
+        cat test-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Generate HTML coverage
+      if: always() && hashFiles('coverage.txt') != ''
+      run: go tool cover -html=coverage.txt -o coverage.html
+
+    - name: Upload test report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-report
+        path: |
+          test-summary.md
+          test-results.json
+          test-stderr.log
+          coverage.txt
+          coverage.html
+          tavern.log
 
     - name: Upload coverage profile
+      if: always() && hashFiles('coverage.txt') != ''
       uses: actions/upload-artifact@v4
       with:
         name: code-coverage
