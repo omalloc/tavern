@@ -78,7 +78,7 @@ func (f *fillRange) PostRequest(c *Caching, req *http.Request, resp *http.Respon
 			return resp, err
 		}
 
-		c.log.Infof("parse content-range value %v", cr)
+		c.log.Debugf("parse content-range value %+v", cr)
 
 		// 请求的 Range 范围超出文件大小; 中断响应
 		if cr.ObjSize != 0 && cr.ObjSize <= uint64(fill.rawStart) {
