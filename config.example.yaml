@@ -107,6 +107,9 @@ storage:
     store_path: /cache1/.diraware
     auto_clear: true 
   buckets:
+    # Native buckets check filesystem usage every 10s. Eviction starts at 85%
+    # and stops at 80%. At 95% new chunk writes pause until usage drops below 95%.
+    # These fixed thresholds apply independently of max_object_limit and migration.
     - path: /cache1
       type: normal
       max_object_limit: 10000000

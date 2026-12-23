@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paulbellamy/ratecounter"
@@ -25,7 +26,6 @@ import (
 	"github.com/omalloc/tavern/pkg/algorithm/heavykeeper"
 	"github.com/omalloc/tavern/pkg/algorithm/lru"
 	"github.com/omalloc/tavern/pkg/iobuf"
-	"github.com/omalloc/tavern/storage/bucket"
 	"github.com/omalloc/tavern/storage/indexdb"
 	"github.com/omalloc/tavern/storage/internal/lifecycle"
 )
@@ -54,6 +54,8 @@ type diskBucket struct {
 	fileFlag         int
 	fileMode         fs.FileMode
 	stop             chan struct{}
+	checkLimit       chan struct{}
+	paused           atomic.Bool
 }
 
 func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
@@ -67,7 +69,8 @@ func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, 
 		hasMigration: opt.Migration != nil && opt.Migration.Enabled,
 		weight:       100, // default weight
 		sharedkv:     sharedkv,
-		cache:        lru.New[object.IDHash, storage.Mark](opt.MaxObjectLimit),
+		cache:        lru.New[object.IDHash, storage.Mark](0),
+		checkLimit:   make(chan struct{}, 1),
 		fileFlag:     os.O_RDONLY,
 		fileMode:     fs.FileMode(0o755),
 		stop:         make(chan struct{}, 1),
@@ -104,66 +107,12 @@ func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, 
 	bucket.indexdb = db
 
 	// evict
-	bucket.evict()
+	bucket.startEviction(diskPercent)
 
 	// load lru
 	bucket.loadLRU()
 
 	return bucket, nil
-}
-
-func (d *diskBucket) evict() {
-	clog := log.Context(context.Background())
-
-	ch := make(chan lru.Eviction[object.IDHash, storage.Mark], 100)
-	d.cache.EvictionChannel = ch
-
-	clog.Debugf("start evict goroutine for %s", d.ID())
-
-	demote := func(migration storage.Migration, evicted lru.Eviction[object.IDHash, storage.Mark]) error {
-		md, err := d.indexdb.Get(context.Background(), evicted.Key[:])
-		if err != nil {
-			return err
-		}
-		if md == nil || md.ID == nil {
-			return fmt.Errorf("metadata not found for demotion")
-		}
-		log.Debugf("demote %s to %s", d.storeType, md.ID.Key())
-		return migration.Demote(context.Background(), md.ID, d)
-	}
-
-	discard := func(evicted lru.Eviction[object.IDHash, storage.Mark]) {
-		fd := evicted.Key.WPath(d.path)
-		clog.Debugf("evict file %s, last-access %d", fd, evicted.Value.LastAccess())
-		bucket.Evictions.WithLabelValues(d.ID(), "lru").Inc()
-		_ = d.DiscardWithHash(context.Background(), evicted.Key)
-	}
-
-	d.workers.Go(func() {
-		for {
-			select {
-			case <-d.stop:
-				return
-			case evicted := <-ch:
-				// expired cachefile Demote to other bucket
-				d.promMu.Lock()
-				migration := d.migration
-				d.promMu.Unlock()
-				if migration != nil {
-					if err := demote(migration, evicted); err != nil {
-						log.Warnf("demote failed: %v", err)
-						// fallback to discard
-						discard(evicted)
-						continue
-					}
-					bucket.Evictions.WithLabelValues(d.ID(), "demote").Inc()
-					continue
-				}
-
-				discard(evicted)
-			}
-		}
-	})
 }
 
 func (d *diskBucket) loadLRU() {
@@ -195,9 +144,7 @@ func (d *diskBucket) loadLRU() {
 			if meta != nil {
 				mdCount++
 				chunkCount += meta.Chunks.Count()
-				d.promMu.Lock()
-				d.cache.Set(meta.ID.Hash(), storage.NewMark(meta.LastRefUnix, meta.Refs))
-				d.promMu.Unlock()
+				d.track(meta)
 
 				// store service domains
 				// TODO: add Debounce incr
@@ -347,7 +294,11 @@ func (d *diskBucket) Touch(ctx context.Context, id *object.ID) {
 
 // Remove implements storage.Bucket.
 func (d *diskBucket) Remove(ctx context.Context, id *object.ID) error {
-	return d.indexdb.Delete(ctx, id.Bytes())
+	if err := d.indexdb.Delete(ctx, id.Bytes()); err != nil {
+		return err
+	}
+	d.cache.Remove(id.Hash())
+	return nil
 }
 
 // Store implements storage.Bucket.
@@ -364,6 +315,11 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	}
 
 	start := time.Now()
+
+	// Allow metadata commits for chunks already written before the pause.
+	if d.paused.Load() && meta.Chunks.Count() == 0 {
+		return os.ErrClosed
+	}
 
 	// merge old chunks
 	oldmd, _ := d.indexdb.Get(ctx, meta.ID.Bytes())
@@ -393,11 +349,7 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	}
 	indexdbOperationDuration.With(prometheus.Labels{"op": "set", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
 
-	d.promMu.Lock()
-	if !d.cache.Has(meta.ID.Hash()) {
-		d.cache.Set(meta.ID.Hash(), storage.NewMark(meta.LastRefUnix, meta.Refs))
-	}
-	d.promMu.Unlock()
+	d.track(meta)
 	cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
 
 	// 写入域名 counter
@@ -476,7 +428,7 @@ func (d *diskBucket) Type() string {
 
 // UseAllow implements storage.Bucket.
 func (d *diskBucket) UseAllow() bool {
-	// TODO: check disk usage if the bucket is full, return false
+	// Keep cached reads routable while new chunk writes are paused.
 	return true
 }
 
@@ -532,7 +484,7 @@ func (w *pendingChunk) Close() (err error) {
 }
 
 func (d *diskBucket) WriteChunkFile(ctx context.Context, id *object.ID, index uint32) (io.WriteCloser, string, error) {
-	if !d.writes.Begin() {
+	if d.paused.Load() || !d.writes.Begin() {
 		return nil, "", os.ErrClosed
 	}
 	wpath := id.WPathSlice(d.path, index)
