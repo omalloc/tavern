@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- 按磁盘使用率批量淘汰缓存并在紧急水位暂停写入 ([194da56](https://github.com/omalloc/tavern/commit/194da5623d03cdcc35e515f5c92c7d2a2351ca06))
+
 ## [1.3.0] (https://github.com/omalloc/tavern/compare/v1.2.0...v1.3.0) (2026-12-22)
 
 ### Added
@@ -375,6 +381,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - listen serve addr ([73da3ed](https://github.com/omalloc/tavern/commit/73da3ed631d68d4282290898705b604445d423b2))
 
+[Unreleased]: https://github.com/omalloc/tavern/compare/v1.3.0...HEAD
 [1.3.0]: https://github.com/omalloc/tavern/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/omalloc/tavern/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/omalloc/tavern/compare/v1.1.0...v1.1.1
