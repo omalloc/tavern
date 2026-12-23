@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump type"
+        description: "Version bump type (ignored when publishing an existing tag)"
         required: true
         default: "patch"
         type: choice
@@ -19,24 +19,95 @@ on:
 permissions:
   contents: write
 
+# Serialize manual and tag-triggered publishing, including reruns.
+concurrency:
+  group: tavern-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
 
       - name: Install git-cliff
         run: |
-          curl -sL https://github.com/orhun/git-cliff/releases/download/v2.10.0/git-cliff-2.10.0-x86_64-unknown-linux-musl.tar.gz | tar xz -C /tmp
+          curl -fsSL https://github.com/orhun/git-cliff/releases/download/v2.10.0/git-cliff-2.10.0-x86_64-unknown-linux-musl.tar.gz | tar xz -C /tmp
           sudo cp /tmp/git-cliff-2.10.0/git-cliff /usr/local/bin/git-cliff
+
+      # For a manual run on main, prepare the release locally. A tag-push
+      # (or manual dispatch on a tag) instead builds that exact existing tag.
+      - name: Prepare release
+        id: prepare
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            case "$BUMP" in
+              patch|minor|major) ;;
+              *) echo "::error::Invalid version bump: $BUMP"; exit 1 ;;
+            esac
+
+            # Do not calculate a new version from a stale manual run.
+            git fetch origin main
+            if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+              echo "::error::main has advanced. Start a new run on main, or dispatch on the existing release tag to retry publishing."
+              exit 1
+            fi
+
+            tag="$(git cliff --bump "$BUMP" --bumped-version)"
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid release version: $tag"
+              exit 1
+            fi
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              echo "::error::Tag $tag already exists; dispatch on that tag to retry publishing."
+              exit 1
+            fi
+
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git cliff --tag "$tag" -o CHANGELOG.md
+            git add CHANGELOG.md
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(release): $tag"
+            fi
+            git tag -a "$tag" -m "Release $tag"
+          else
+            echo "::error::Release must target main or an existing version tag."
+            exit 1
+          fi
+
+          # Preserve tag-trigger support (including version suffixes), but
+          # reject unexpected refs and ensure the build is from the tag.
+          if [[ ! "$tag" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::Invalid release tag: $tag"
+            exit 1
+          fi
+          commit="$(git rev-parse "refs/tags/$tag^{commit}")"
+          if [[ "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Release tag does not match the checked-out commit."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Build binaries
         run: |
@@ -45,52 +116,47 @@ jobs:
           tar czf tavern-linux-amd64.tar.gz -C bin tavern tq ttop
 
       - name: Generate release notes
+        env:
+          TAG: ${{ steps.prepare.outputs.tag }}
         run: |
           git cliff --current -o RELEASE_NOTES.md
+          # Guard against notes for a different tag on the same commit.
+          grep -F "## [${TAG#v}]" RELEASE_NOTES.md
           echo "--- Generated release notes ---"
           cat RELEASE_NOTES.md
 
+      # Only after a successful build/notes generation, push the release
+      # commit and the exact annotated tag together. The default token will
+      # not trigger a separate tag-push run; publication continues below.
+      - name: Push release commit and tag
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          TAG: ${{ steps.prepare.outputs.tag }}
+        run: |
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG:refs/tags/$TAG"
+
+      - name: Verify remote release tag
+        env:
+          TAG: ${{ steps.prepare.outputs.tag }}
+          COMMIT: ${{ steps.prepare.outputs.commit }}
+        run: |
+          # Prefer the peeled commit for annotated tags; support lightweight
+          # tags from the existing external tag-push workflow as well.
+          refs="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+          remote_commit="$(awk -v ref="refs/tags/$TAG" '$2 == ref {tag=$1} $2 == ref "^{}" {peeled=$1} END {print (peeled ? peeled : tag)}' <<< "$refs")"
+          if [[ "$remote_commit" != "$COMMIT" ]]; then
+            echo "::error::Remote tag $TAG is missing or points to a different commit."
+            exit 1
+          fi
+
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ steps.prepare.outputs.tag }}
+          target_commitish: ${{ steps.prepare.outputs.commit }}
           body_path: RELEASE_NOTES.md
           files: tavern-linux-amd64.tar.gz
+          fail_on_unmatched_files: true
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # Manual release: bump version, update changelog, and push tag
-  manual-release:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v4
-        with:
-          go-version: "1.25"
-
-      - name: Install git-cliff
-        run: |
-          curl -sL https://github.com/orhun/git-cliff/releases/download/v2.10.0/git-cliff-2.10.0-x86_64-unknown-linux-musl.tar.gz | tar xz -C /tmp
-          sudo cp /tmp/git-cliff-2.10.0/git-cliff /usr/local/bin/git-cliff
-
-      - name: Configure Git
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-      - name: Update changelog and tag
-        run: |
-          git cliff -o CHANGELOG.md
-          git add CHANGELOG.md
-          git commit -m "chore(release): update changelog" || echo "No changelog changes"
-
-          NEXT=$(git cliff --bumped-version)
-          echo "Next version: $NEXT"
-          git tag "$NEXT"
-          git push --follow-tags origin main
