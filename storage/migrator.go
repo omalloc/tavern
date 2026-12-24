@@ -98,8 +98,9 @@ func (m *migratorStorage) reinit(config *conf.Storage) error {
 		Migration: &storage.MigrationConfig{
 			Enabled: config.Migration.Enabled,
 			Promote: storage.PromoteConfig{
-				MinHits: config.Migration.Promote.MinHits,
-				Window:  config.Migration.Promote.Window,
+				Cooldown: config.Migration.Promote.PromotionCooldown(),
+				MinHits:  config.Migration.Promote.MinHits,
+				Window:   config.Migration.Promote.Window,
 			},
 			Demote: storage.DemoteConfig{
 				MinHits: config.Migration.Demote.MinHits,

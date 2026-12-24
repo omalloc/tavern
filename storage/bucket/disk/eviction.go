@@ -28,14 +28,30 @@ func diskPercent(path string) (float64, error) {
 	return usage.UsedPercent, nil
 }
 
-func (d *diskBucket) track(meta *object.Metadata) {
+func (d *diskBucket) track(meta *object.Metadata, demoted bool) {
 	key := meta.ID.Hash()
 	d.promMu.Lock()
 	if !d.cache.Has(key) {
 		d.cache.Set(key, storage.NewMark(meta.LastRefUnix, meta.Refs))
 	}
+	if demoted && d.cooldowns != nil {
+		d.hkPromote.Delete(meta.ID.Bytes())
+		// Peek on hits and reinsert on demotion keep the oldest deadline
+		// first when the bounded cache fills up.
+		d.cooldowns.Remove(key)
+		d.cooldowns.Set(key, time.Now().Add(d.opt.Migration.Promote.Cooldown))
+	}
 	d.promMu.Unlock()
 	d.checkObjectLimit()
+}
+
+func (d *diskBucket) untrack(key object.IDHash) {
+	d.promMu.Lock()
+	defer d.promMu.Unlock()
+	d.cache.Remove(key)
+	if d.cooldowns != nil {
+		d.cooldowns.Remove(key)
+	}
 }
 
 func (d *diskBucket) checkObjectLimit() {
@@ -127,7 +143,7 @@ func (d *diskBucket) evictOne(key object.IDHash, pressure bool) error {
 	ctx := context.Background()
 	md, err := d.indexdb.Get(ctx, key[:])
 	if errors.Is(err, storage.ErrKeyNotFound) {
-		d.cache.Remove(key)
+		d.untrack(key)
 		return nil
 	}
 	if err != nil {
@@ -138,7 +154,7 @@ func (d *diskBucket) evictOne(key object.IDHash, pressure bool) error {
 	d.promMu.Unlock()
 	if migration != nil && (d.storeType == storage.TypeWarm || d.storeType == storage.TypeHot) {
 		if err := migration.Demote(ctx, md.ID, d); err == nil {
-			d.cache.Remove(key)
+			d.untrack(key)
 			cacheMigrationTotal.WithLabelValues(d.ID(), "demote").Inc()
 			bucket.Evictions.WithLabelValues(d.ID(), "demote").Inc()
 			return nil

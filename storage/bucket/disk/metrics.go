@@ -37,6 +37,12 @@ var (
 		Help:      "Promotion attempts skipped because a concurrency limit was reached",
 	}, []string{"bucket"})
 
+	cachePromotionCooldownHits = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: pkgmetrics.Namespace,
+		Name:      "cache_promotion_cooldown_hits_total",
+		Help:      "Hits excluded from promotion counting during a demotion cooldown",
+	}, []string{"bucket"})
+
 	// cacheObjectsGauge tracks the current number of cached objects per bucket.
 	// Labels: bucket
 	cacheObjectsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -52,6 +58,7 @@ func init() {
 		diskIOBytesTotal,
 		cacheMigrationTotal,
 		cachePromotionSkippedTotal,
+		cachePromotionCooldownHits,
 		cacheObjectsGauge,
 	)
 }

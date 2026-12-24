@@ -22,6 +22,7 @@ func TestWarmColdMigration(t *testing.T) {
 		Driver: "native", DBType: "pebble", DBPath: ".indexdb",
 		Migration: &conf.Migration{Enabled: true, Promote: conf.Promote{
 			MinHits: 2, Window: time.Minute, MaxConcurrency: 1,
+			Cooldown: new(time.Duration), // Retry immediately after releasing a slot.
 		}},
 		Buckets: []*conf.Bucket{
 			{Path: t.TempDir(), Type: storagev1.TypeCold, MaxObjectLimit: 10},

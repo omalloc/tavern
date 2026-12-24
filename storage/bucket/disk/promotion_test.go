@@ -78,7 +78,7 @@ func TestPromotionCountsTouchesOncePerWindow(t *testing.T) {
 		id := object.NewID("http://example.org/object")
 		md := &object.Metadata{ID: id, LastRefUnix: time.Now().Unix()}
 		db.entries[string(id.Bytes())] = md
-		d.track(md)
+		d.track(md, false)
 
 		hit := func() {
 			_, err := d.Lookup(t.Context(), id)
@@ -114,7 +114,7 @@ func TestPromotionAdmission(t *testing.T) {
 		first, second := source(), source()
 		touch := func(d *diskBucket, path string) {
 			id := object.NewID(path)
-			d.track(&object.Metadata{ID: id, LastRefUnix: time.Now().Unix()})
+			d.track(&object.Metadata{ID: id, LastRefUnix: time.Now().Unix()}, false)
 			d.Touch(t.Context(), id)
 		}
 
@@ -159,5 +159,106 @@ func TestPromotionAdmission(t *testing.T) {
 		synctest.Wait()
 		require.NoError(t, <-closed)
 		require.Empty(t, p.slots)
+	})
+}
+
+func TestDemotionCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		src, srcDB := evictionFixture(t, 0, 100)
+		src.storeType = storage.TypeWarm
+		d, _ := evictionFixture(t, 0, 100)
+		d.storeType = storage.TypeCold
+		d.opt.Migration = &storage.MigrationConfig{Enabled: true, Promote: storage.PromoteConfig{
+			MinHits: 2, Window: time.Minute, Cooldown: 10 * time.Second,
+		}}
+		p := &blockedPromotions{
+			slots:   make(chan struct{}, 1),
+			started: make(chan *object.ID, 1),
+			finish:  make(chan error),
+		}
+		defer close(p.finish)
+		require.NoError(t, d.SetMigration(p))
+		id := object.NewID("http://example.org/demoted")
+		md := &object.Metadata{ID: id, LastRefUnix: time.Now().Unix()}
+		srcDB.entries[string(id.Bytes())] = md
+		d.hkPromote.Add(id.Bytes()) // Heat from the previous stay in cold.
+		d.paused.Store(true)
+		require.ErrorIs(t, src.Migrate(ctx, id, d), os.ErrClosed)
+		require.Zero(t, d.cooldowns.Len())
+		require.EqualValues(t, 1, d.hkPromote.Query(id.Bytes()))
+		d.paused.Store(false)
+		require.NoError(t, src.Migrate(ctx, id, d))
+		require.Zero(t, d.hkPromote.Query(id.Bytes()))
+
+		time.Sleep(9 * time.Second)
+		require.NoError(t, d.Store(ctx, md)) // A refresh must not reset the deadline.
+		for range 10 {
+			d.Touch(ctx, id)
+		}
+		synctest.Wait()
+		require.Empty(t, p.started)
+		require.Empty(t, p.slots)
+		require.Zero(t, d.hkPromote.Query(id.Bytes()))
+		require.EqualValues(t, 10, d.cache.Peek(id.Hash()).Refs())
+
+		time.Sleep(time.Second)
+		d.Touch(ctx, id)
+		synctest.Wait()
+		require.Empty(t, p.started)
+		require.Equal(t, 0, d.cooldowns.Len())
+		d.Touch(ctx, id)
+		synctest.Wait()
+		require.Len(t, p.started, 1)
+	})
+}
+
+func TestCooldownCapacity(t *testing.T) {
+	d, _ := evictionFixture(t, 0, 10_000_000)
+	d.storeType = storage.TypeCold
+	d.opt.Migration = &storage.MigrationConfig{Enabled: true, Promote: storage.PromoteConfig{
+		Cooldown: time.Minute, MinHits: 10,
+	}}
+	require.NoError(t, d.SetMigration(&blockedPromotions{}))
+	require.Equal(t, maxCooldownEntries, d.cooldowns.UpperBound)
+	d.cooldowns.UpperBound, d.cooldowns.LowerBound = 2, 2
+	a := &object.Metadata{ID: object.NewID("a"), LastRefUnix: time.Now().Unix()}
+	b := &object.Metadata{ID: object.NewID("b"), LastRefUnix: a.LastRefUnix}
+	c := &object.Metadata{ID: object.NewID("c"), LastRefUnix: a.LastRefUnix}
+	d.track(a, true)
+	d.track(b, true)
+	d.Touch(t.Context(), a.ID)
+	d.track(c, true)
+	require.Equal(t, 2, d.cooldowns.Len())
+	require.Nil(t, d.cooldowns.Peek(a.ID.Hash()), "hits must not extend the oldest cooldown")
+	require.Equal(t, 3, d.cache.Len(), "dropping a cooldown must not evict an object")
+}
+
+func TestCooldownSurvivesPromotionWindowReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		d, _ := evictionFixture(t, 0, 100)
+		d.storeType = storage.TypeCold
+		d.opt.Migration = &storage.MigrationConfig{Enabled: true, Promote: storage.PromoteConfig{
+			Window: time.Second, Cooldown: time.Minute, MinHits: 10,
+		}}
+		require.NoError(t, d.SetMigration(&blockedPromotions{}))
+		md := &object.Metadata{ID: object.NewID("a"), LastRefUnix: time.Now().Unix()}
+		other := &object.Metadata{ID: object.NewID("b"), LastRefUnix: md.LastRefUnix}
+		d.track(md, true)
+		d.track(other, false)
+		time.Sleep(2 * time.Second)
+		d.Touch(ctx, other.ID)
+		d.Touch(ctx, md.ID)
+		require.EqualValues(t, 1, d.hkPromote.Query(other.ID.Bytes()))
+		require.Zero(t, d.hkPromote.Query(md.ID.Bytes()))
+
+		require.NoError(t, d.Remove(ctx, md.ID))
+		require.Zero(t, d.cooldowns.Len())
+		d.track(md, false)
+		d.Touch(ctx, md.ID)
+		require.EqualValues(t, 1, d.hkPromote.Query(md.ID.Bytes()))
+		require.NoError(t, d.SetMigration(nil))
+		require.Nil(t, d.cooldowns)
 	})
 }

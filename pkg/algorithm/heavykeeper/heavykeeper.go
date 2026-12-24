@@ -105,6 +105,20 @@ func (hk *HeavyKeeper) Query(key []byte) uint32 {
 	return maxCount
 }
 
+// Delete forgets one key without disturbing colliding counters for other keys.
+func (hk *HeavyKeeper) Delete(key []byte) {
+	hk.mu.Lock()
+	defer hk.mu.Unlock()
+
+	fingerprint, step := hk.hash(key), hk.hash2(key)
+	for i, row := range hk.buckets {
+		idx := (fingerprint + uint64(i)*step) % uint64(hk.width)
+		if row[idx].fingerprint == fingerprint {
+			row[idx] = bucket{}
+		}
+	}
+}
+
 // Clear resets the HeavyKeeper.
 func (hk *HeavyKeeper) Clear() {
 	hk.mu.Lock()

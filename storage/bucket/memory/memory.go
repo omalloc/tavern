@@ -517,7 +517,7 @@ func (m *memoryBucket) Migrate(ctx context.Context, id *object.ID, dest storage.
 	}
 
 	// 2. Store metadata in target
-	if err := dest.Store(ctx, md); err != nil {
+	if err := bucket.StoreMigrated(ctx, m, dest, md); err != nil {
 		clog.Errorf("failed to store metadata in target bucket for %s: %v", id.Key(), err)
 		return err
 	}

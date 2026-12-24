@@ -96,6 +96,7 @@ storage:
     promote:
       min_hits: 10 # window hits to promote
       window: 1m # 1 minute window
+      # cooldown: 1m # after demotion, defaults to window (or 1m). Set 0s to disable.
       # Only buckets with a higher tier track hits (up to 12 MiB per native bucket).
       # At most 2 promotions per source bucket. Busy buckets retry on a later hit.
       max_concurrency: 4 # global automatic promotion limit, default 4

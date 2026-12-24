@@ -26,6 +26,7 @@ import (
 	"github.com/omalloc/tavern/pkg/algorithm/heavykeeper"
 	"github.com/omalloc/tavern/pkg/algorithm/lru"
 	"github.com/omalloc/tavern/pkg/iobuf"
+	"github.com/omalloc/tavern/storage/bucket"
 	"github.com/omalloc/tavern/storage/indexdb"
 	"github.com/omalloc/tavern/storage/internal/lifecycle"
 )
@@ -36,6 +37,7 @@ const (
 	// Three rows of 16-byte counters use at most 12 MiB per source bucket.
 	maxPromotionWidth      = 1 << 18
 	maxPromotionsPerBucket = 2
+	maxCooldownEntries     = 1 << 16
 )
 
 type diskBucket struct {
@@ -53,6 +55,7 @@ type diskBucket struct {
 	lastPromoteReset time.Time
 	promMu           sync.Mutex
 	promoting        map[object.IDHash]bool
+	cooldowns        *lru.Cache[object.IDHash, time.Time]
 	workers          sync.WaitGroup
 	writes           lifecycle.Gate
 	cache            *lru.Cache[object.IDHash, storage.Mark]
@@ -137,7 +140,7 @@ func (d *diskBucket) loadLRU() {
 			if meta != nil {
 				mdCount++
 				chunkCount += meta.Chunks.Count()
-				d.track(meta)
+				d.track(meta, false)
 
 				// store service domains
 				// TODO: add Debounce incr
@@ -217,7 +220,7 @@ func (d *diskBucket) discard(ctx context.Context, md *object.Metadata) error {
 		return err
 	}
 	indexdbOperationDuration.With(prometheus.Labels{"op": "delete", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
-	d.cache.Remove(md.ID.Hash())
+	d.untrack(md.ID.Hash())
 	cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
 
 	// 如果缓存为1级，则清除全部子缓存(vary)
@@ -282,7 +285,7 @@ func (d *diskBucket) Remove(ctx context.Context, id *object.ID) error {
 	if err := d.indexdb.Delete(ctx, id.Bytes()); err != nil {
 		return err
 	}
-	d.cache.Remove(id.Hash())
+	d.untrack(id.Hash())
 	return nil
 }
 
@@ -334,7 +337,7 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	}
 	indexdbOperationDuration.With(prometheus.Labels{"op": "set", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
 
-	d.track(meta)
+	d.track(meta, bucket.IsDemotion(ctx))
 	cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
 
 	// 写入域名 counter
@@ -368,6 +371,15 @@ func (d *diskBucket) Touch(_ context.Context, id *object.ID) {
 
 	if d.hkPromote == nil {
 		return
+	}
+	if d.cooldowns != nil {
+		if until := d.cooldowns.Peek(key); until != nil {
+			if now.Before(*until) {
+				cachePromotionCooldownHits.WithLabelValues(d.ID()).Inc()
+				return
+			}
+			d.cooldowns.Remove(key)
+		}
 	}
 	cfg := d.opt.Migration.Promote
 	if cfg.Window > 0 && now.Sub(d.lastPromoteReset) >= cfg.Window {
@@ -554,7 +566,7 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 	}
 
 	// 2. Store metadata in target
-	if err := dest.Store(ctx, md); err != nil {
+	if err := bucket.StoreMigrated(ctx, d, dest, md); err != nil {
 		clog.Errorf("failed to store metadata in target bucket for %s: %v", id.Key(), err)
 		return err
 	}
@@ -588,10 +600,14 @@ func (d *diskBucket) SetMigration(migration storage.Migration) error {
 		(d.storeType != storage.TypeWarm && d.storeType != storage.TypeCold) ||
 		(policy != nil && !policy.CanPromote(d.storeType)) {
 		d.hkPromote = nil
+		d.cooldowns = nil
 		return nil
 	}
 	if d.hkPromote == nil {
 		d.hkPromote = heavykeeper.New(3, promotionWidth(d.opt.MaxObjectLimit), 0.9)
+		if d.opt.Migration.Promote.Cooldown > 0 {
+			d.cooldowns = lru.New[object.IDHash, time.Time](maxCooldownEntries)
+		}
 		d.lastPromoteReset = time.Now()
 		if d.promoting == nil {
 			d.promoting = make(map[object.IDHash]bool)
@@ -610,6 +626,7 @@ func (d *diskBucket) Close() error {
 	}
 	d.migration = nil
 	d.hkPromote = nil
+	d.cooldowns = nil
 	d.promMu.Unlock()
 	d.workers.Wait()
 	return d.writes.Close(d.indexdb.Close)

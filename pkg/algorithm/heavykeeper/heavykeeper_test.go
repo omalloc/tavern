@@ -84,3 +84,21 @@ func BenchmarkHeavyKeeper_AddRandom(b *testing.B) {
 		hk.Add(keys[i%1000])
 	}
 }
+
+func TestDeleteOnlyMatchingCounters(t *testing.T) {
+	hk := New(3, 1, 0.9)
+	key := []byte("resident")
+	hk.Add(key)
+	hk.Delete([]byte("other"))
+	if hk.Query(key) != 1 {
+		t.Fatal("deleted a different key sharing the same slots")
+	}
+	hk.Delete(key)
+	if hk.Query(key) != 0 {
+		t.Fatal("old hits survived deletion")
+	}
+	hk.Add(key)
+	if hk.Query(key) != 1 {
+		t.Fatal("new hits must start at one")
+	}
+}

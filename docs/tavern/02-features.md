@@ -232,6 +232,7 @@ storage:
     promote:
       min_hits: 10
       window: 1m
+      cooldown: 1m
       max_concurrency: 4
 ```
 
@@ -239,6 +240,11 @@ storage:
 
 - 每个可升温磁盘桶的 HeavyKeeper 统计表最多约 12 MiB（64 位）。2 个 warm 桶加 6 个 cold 桶、没有 hot 层时，只有 6 个 cold 桶需要统计表，合计最多约 72 MiB。该上限不影响 `max_object_limit` 控制的对象数量。
 - `max_concurrency` 限制单个存储实例内同时执行的自动升温任务数，未设置或小于等于零时取 4。每个源桶最多同时升温 2 个对象。同一对象不会重复提交。并发已满时跳过本次尝试，后续访问可重试。通过 `tr_tavern_cache_promotion_skipped_total` 查看各桶跳过的次数。
+- `promote.cooldown` 控制对象降温后暂停自动升温的时长。省略时沿用 `promote.window`，若窗口未设置或不为正数则取 1 分钟。显式设为 `0s` 可关闭冷却。
+
+**回迁冷却**在 hot → warm 或 warm → cold 的目标磁盘桶成功写入元数据后开始。目标桶清除该对象原有的升温计数。冷却期间继续提供缓存服务、更新访问记录，但这些命中不计入升温，也不延长冷却时间。到期后从第一次新命中开始重新累计。可通过 `tr_tavern_cache_promotion_cooldown_hits_total` 查看各桶在冷却期间排除的命中次数。
+
+冷却状态只保存在内存中，重启后清空。每个可升温磁盘桶最多保留 65,536 条记录，超限时最早的记录会提前移除。删除对象时同步移除冷却记录。
 
 **降温**按 hot → warm → cold 逐级进行。每个磁盘桶的淘汰任务串行执行，独立于升温并发限制。磁盘桶按对象数上限和磁盘水位触发淘汰，当前不使用 `demote.min_hits`、`demote.window` 和 `demote.occupancy`。迁移时先复制分片并写入目标元数据，成功后清除源对象。
 

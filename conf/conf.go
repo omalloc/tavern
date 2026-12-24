@@ -113,9 +113,10 @@ type DirAware struct {
 
 type (
 	Promote struct {
-		MinHits        int           `json:"min_hits" yaml:"min_hits"`               // 时间窗口内命中 >= N
-		Window         time.Duration `json:"window" yaml:"window"`                   // 时间窗口 10m
-		MaxConcurrency int           `json:"max_concurrency" yaml:"max_concurrency"` // 全局自动升温并发上限
+		MinHits        int            `json:"min_hits" yaml:"min_hits"`               // 时间窗口内命中 >= N
+		Window         time.Duration  `json:"window" yaml:"window"`                   // 时间窗口 10m
+		Cooldown       *time.Duration `json:"cooldown" yaml:"cooldown"`               // 降温后暂停升温的时长，默认取 window，0 表示关闭
+		MaxConcurrency int            `json:"max_concurrency" yaml:"max_concurrency"` // 全局自动升温并发上限
 	}
 	Demote struct {
 		MinHits   int           `json:"min_hits" yaml:"min_hits"`   // 时间窗口内命中 <= N
@@ -128,6 +129,18 @@ type (
 		Demote  Demote  `json:"demote" yaml:"demote"`   // 降温
 	}
 )
+
+// PromotionCooldown distinguishes an omitted duration from an explicit 0s.
+func (p Promote) PromotionCooldown() time.Duration {
+	if p.Cooldown != nil {
+		return max(0, *p.Cooldown)
+	}
+	if p.Window > 0 {
+		return p.Window
+	}
+	return time.Minute
+}
+
 type Plugin struct {
 	Name    string         `json:"name" yaml:"name"`
 	Options map[string]any `json:"options" yaml:"options"`

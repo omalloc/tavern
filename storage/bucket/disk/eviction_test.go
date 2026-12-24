@@ -52,7 +52,7 @@ func evictionFixture(t *testing.T, n, limit int) (*diskBucket, *evictionIndex) {
 		id := object.NewID(fmt.Sprintf("http://example.org/%d", i))
 		md := &object.Metadata{ID: id}
 		db.entries[string(id.Bytes())] = md
-		d.track(md)
+		d.track(md, false)
 	}
 	return d, db
 }
@@ -121,4 +121,9 @@ func TestObjectLimitDrainsBacklog(t *testing.T) {
 		require.Len(t, db.entries, 10)
 		require.Equal(t, uint64(10), d.Objects())
 	})
+}
+
+func (db *evictionIndex) Set(_ context.Context, key []byte, md *object.Metadata) error {
+	db.entries[string(key)] = md
+	return nil
 }

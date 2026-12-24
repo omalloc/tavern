@@ -4,8 +4,9 @@ import "time"
 
 type (
 	PromoteConfig struct {
-		MinHits int           `json:"min_hits" yaml:"min_hits"` // 时间窗口内命中 >= N
-		Window  time.Duration `json:"window" yaml:"window"`     // 时间窗口 1m
+		Cooldown time.Duration `json:"cooldown" yaml:"cooldown"`
+		MinHits  int           `json:"min_hits" yaml:"min_hits"` // 时间窗口内命中 >= N
+		Window   time.Duration `json:"window" yaml:"window"`     // 时间窗口 1m
 	}
 	DemoteConfig struct {
 		MinHits   int           `json:"min_hits" yaml:"min_hits"`   // 时间窗口内命中 <= N
