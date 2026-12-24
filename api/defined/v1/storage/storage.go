@@ -76,6 +76,12 @@ type MigrationTarget interface {
 	BeginMigration(id *object.ID) (release func(), err error)
 }
 
+// MigrationChunkWriter optionally accepts one disk chunk of known length.
+// CopyChunk must reject short or oversized input. The caller still closes the writer.
+type MigrationChunkWriter interface {
+	CopyChunk(src io.Reader, size int64) error
+}
+
 // BeginMigration keeps destinations without an eviction guard compatible.
 func BeginMigration(dest Bucket, id *object.ID) (func(), error) {
 	if target, ok := dest.(MigrationTarget); ok {

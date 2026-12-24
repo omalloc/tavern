@@ -52,7 +52,8 @@ type memoryBucket struct {
 	incoming map[object.IDHash]struct{}
 	limit    int
 	maxSize  uint64
-	used     uint64
+	used     uint64 // bytes in cached chunks, including those awaiting Store
+	reserved uint64 // private buffers still being filled by disk migrations
 	objects  uint64
 	closed   bool
 }
@@ -359,7 +360,7 @@ func (m *memoryBucket) makeRoom(ctx context.Context, hash object.IDHash, extra u
 	if m.closed {
 		return os.ErrClosed
 	}
-	for extra > m.maxSize-m.used || (m.limit > 0 && m.cache.Len() >= m.limit && !m.cache.Has(hash)) {
+	for extra > m.maxSize-m.used-m.reserved || (m.limit > 0 && m.cache.Len() >= m.limit && !m.cache.Has(hash)) {
 		key, ok := m.cache.LeastUsedIf(func(key object.IDHash) bool {
 			_, protected := m.incoming[key]
 			return key != hash && !protected
@@ -381,7 +382,7 @@ func (m *memoryBucket) makeRoom(ctx context.Context, hash object.IDHash, extra u
 		}
 		if victim := m.cache.Peek(key); victim != nil {
 			reason := "object_limit"
-			if extra > m.maxSize-m.used {
+			if extra > m.maxSize-m.used-m.reserved {
 				reason = "size_limit"
 			}
 			if err := m.discard(ctx, key); err != nil {

@@ -521,6 +521,36 @@ func (d *diskBucket) ReadChunkFile(ctx context.Context, id *object.ID, index uin
 	return f, wpath, err
 }
 
+// Validate the opened file before reserving memory. A sparse object may have
+// only its last chunk cached, so use the chunk index, not the bitmap count.
+func copyMigrationChunk(dst io.Writer, src storage.File, md *object.Metadata, index uint32) error {
+	w, ok := dst.(storage.MigrationChunkWriter)
+	if !ok {
+		_, err := io.Copy(dst, src)
+		return err
+	}
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	n := info.Size()
+	if n < 0 {
+		return fmt.Errorf("chunk %d has negative size %d", index, n)
+	}
+	if md.BlockSize > 0 && md.Size > 0 {
+		if uint64(index) > (md.Size-1)/md.BlockSize {
+			return fmt.Errorf("chunk %d outside object size %d", index, md.Size)
+		}
+		want := min(md.BlockSize, md.Size-uint64(index)*md.BlockSize)
+		if uint64(n) != want {
+			return fmt.Errorf("chunk %d size %d, expected %d", index, n, want)
+		}
+	} else if (md.BlockSize > 0 && uint64(n) > md.BlockSize) || (md.Size > 0 && uint64(n) > md.Size) {
+		return fmt.Errorf("chunk %d size %d exceeds metadata bounds", index, n)
+	}
+	return w.CopyChunk(src, n)
+}
+
 // Migrate implements [storage.Bucket].
 func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bucket) error {
 	md, err := d.indexdb.Get(ctx, id.Bytes())
@@ -556,7 +586,7 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 			moveErr = err2
 			return
 		}
-		_, copyErr := io.Copy(wf, rf)
+		copyErr := copyMigrationChunk(wf, rf, md, x)
 		moveErr = errors.Join(copyErr, wf.Close())
 	})
 
@@ -566,6 +596,9 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 	}
 
 	// 2. Store metadata in target
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := bucket.StoreMigrated(ctx, d, dest, md); err != nil {
 		clog.Errorf("failed to store metadata in target bucket for %s: %v", id.Key(), err)
 		return err
