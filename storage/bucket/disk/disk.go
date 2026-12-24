@@ -519,6 +519,11 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 	if dest.Type() == storage.TypeInMemory && md.BlockSize > 0 && md.HasComplete() && md.Size > uint64(dest.Allow()) {
 		return fmt.Errorf("object size %d exceeds memory bucket capacity %d", md.Size, dest.Allow())
 	}
+	release, err := storage.BeginMigration(dest, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	clog := log.Context(ctx)
 
 	var moveErr error

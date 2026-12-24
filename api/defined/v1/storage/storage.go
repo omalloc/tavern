@@ -70,6 +70,20 @@ type Migration interface {
 	Promote(ctx context.Context, id *object.ID, src Bucket) error
 }
 
+// MigrationTarget optionally protects an incoming object from eviction.
+// Release after the source has been discarded, or on any earlier failure.
+type MigrationTarget interface {
+	BeginMigration(id *object.ID) (release func(), err error)
+}
+
+// BeginMigration keeps destinations without an eviction guard compatible.
+func BeginMigration(dest Bucket, id *object.ID) (func(), error) {
+	if target, ok := dest.(MigrationTarget); ok {
+		return target.BeginMigration(id)
+	}
+	return func() {}, nil
+}
+
 // PromotionPolicy lets a migrator share a non-blocking admission limit across
 // source buckets. Each successful acquisition requires one release.
 type PromotionPolicy interface {

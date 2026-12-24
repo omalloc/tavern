@@ -10,6 +10,7 @@ import (
 )
 
 var _ storagev1.Bucket = (*wrappedBucket)(nil)
+var _ storagev1.MigrationTarget = (*wrappedBucket)(nil)
 
 type wrappedBucket struct {
 	base    storagev1.Bucket
@@ -92,6 +93,10 @@ func (b *wrappedBucket) WriteChunkFile(ctx context.Context, id *object.ID, index
 
 func (b *wrappedBucket) ReadChunkFile(ctx context.Context, id *object.ID, index uint32) (storagev1.File, string, error) {
 	return b.base.ReadChunkFile(ctx, id, index)
+}
+
+func (b *wrappedBucket) BeginMigration(id *object.ID) (func(), error) {
+	return storagev1.BeginMigration(b.base, id)
 }
 
 // Migrate implements [storage.Bucket].

@@ -127,3 +127,53 @@ func TestChunkWriterReplacement(t *testing.T) {
 	_, _, err = b.ReadChunkFile(ctx, id, 0)
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestMigrationProtectsActiveWriter(t *testing.T) {
+	ctx := t.Context()
+	b, err := memory.New(&storage.BucketConfig{MaxSizeBytes: 4, MaxObjectLimit: 2}, sharedkv.NewEmpty())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+
+	parent := object.NewID("http://example.org/a")
+	id := object.NewVirtualID(parent.Path(), "gzip")
+	require.NoError(t, b.Store(ctx, &object.Metadata{
+		ID: parent, Flags: object.FlagVaryIndex, VirtualKey: []string{"gzip"},
+	}))
+	b.Touch(ctx, parent) // The variant will be the least frequently used key.
+
+	release, err := storage.BeginMigration(b, id)
+	require.NoError(t, err)
+	defer release()
+	_, err = storage.BeginMigration(b, id)
+	require.ErrorIs(t, err, os.ErrExist)
+	w, _, err := b.WriteChunkFile(ctx, id, 0)
+	require.NoError(t, err)
+	_, err = io.WriteString(w, "a")
+	require.NoError(t, err)
+
+	// Evict the next eligible entry (parent), without cascading to the
+	// variant while its writer is between two calls to Write.
+	other := object.NewID("http://example.org/b")
+	next, _, err := b.WriteChunkFile(ctx, other, 0)
+	require.NoError(t, err)
+	_, err = io.WriteString(next, "bb")
+	require.NoError(t, err)
+	require.False(t, b.Exist(ctx, parent.Bytes()))
+	_, err = io.WriteString(w, "a")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	md := &object.Metadata{ID: id, Size: 2, BlockSize: 2}
+	md.Chunks.Set(0)
+	require.NoError(t, b.Store(ctx, md))
+
+	// The source still needs to be removed after the target is committed.
+	_, err = io.WriteString(next, "b")
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	require.NoError(t, next.Close())
+	r, _, err := b.ReadChunkFile(ctx, id, 0)
+	require.NoError(t, err)
+	defer r.Close()
+	body, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.Equal(t, "aa", string(body))
+}

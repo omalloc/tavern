@@ -22,6 +22,7 @@ import (
 )
 
 var _ storage.Bucket = (*memoryBucket)(nil)
+var _ storage.MigrationTarget = (*memoryBucket)(nil)
 
 type chunk struct {
 	data []byte
@@ -45,14 +46,15 @@ type memoryBucket struct {
 	migration storage.Migration
 
 	// Serialize admissions, but let demotion read and discard the victim.
-	admit   sync.Mutex
-	mu      sync.RWMutex
-	cache   *lru.Cache[object.IDHash, entry]
-	limit   int
-	maxSize uint64
-	used    uint64
-	objects uint64
-	closed  bool
+	admit    sync.Mutex
+	mu       sync.RWMutex
+	cache    *lru.Cache[object.IDHash, entry]
+	incoming map[object.IDHash]struct{}
+	limit    int
+	maxSize  uint64
+	used     uint64
+	objects  uint64
+	closed   bool
 }
 
 func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
@@ -64,9 +66,10 @@ func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, 
 		weight:    100,
 		sharedkv:  sharedkv,
 		// Evict synchronously before inserting, including chunks written before Store.
-		cache:   lru.New[object.IDHash, entry](0),
-		limit:   opt.MaxObjectLimit,
-		maxSize: opt.MaxSizeBytes,
+		cache:    lru.New[object.IDHash, entry](0),
+		incoming: make(map[object.IDHash]struct{}),
+		limit:    opt.MaxObjectLimit,
+		maxSize:  opt.MaxSizeBytes,
 	}
 	if mb.maxSize == 0 {
 		mb.maxSize = 100 << 20
@@ -134,7 +137,10 @@ func (m *memoryBucket) discard(ctx context.Context, hash object.IDHash) error {
 				log.Context(ctx).Warnf("discard %s but level1 id equal level2 id", md.ID.WPath(m.path))
 				continue
 			}
-			// discard leveled cache (vary,chunked)
+			// Evicting a Vary parent must not evict an incoming variant.
+			if _, protected := m.incoming[oid.Hash()]; protected {
+				continue
+			}
 			_ = m.discard(ctx, oid.Hash())
 		}
 	}
@@ -324,13 +330,40 @@ func (m *memoryBucket) entry(hash object.IDHash) *entry {
 	return m.cache.Peek(hash)
 }
 
+// BeginMigration protects the whole copy, including gaps between writers and
+// the interval between committing metadata and removing the source copy.
+func (m *memoryBucket) BeginMigration(id *object.ID) (func(), error) {
+	hash := id.Hash()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, os.ErrClosed
+	}
+	if _, busy := m.incoming[hash]; busy || m.cache.Has(hash) {
+		return nil, os.ErrExist
+	}
+	m.incoming[hash] = struct{}{}
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.incoming, hash)
+		// A failed read, write or Store may have left partial chunks.
+		if e := m.cache.Peek(hash); e != nil && !e.stored {
+			m.remove(hash, e)
+		}
+	}, nil
+}
+
 // Called with admit and mu held. Never wait for disk I/O under mu.
 func (m *memoryBucket) makeRoom(ctx context.Context, hash object.IDHash, extra uint64) error {
 	if m.closed {
 		return os.ErrClosed
 	}
 	for extra > m.maxSize-m.used || (m.limit > 0 && m.cache.Len() >= m.limit && !m.cache.Has(hash)) {
-		key, ok := m.cache.LeastUsed(hash)
+		key, ok := m.cache.LeastUsedIf(func(key object.IDHash) bool {
+			_, protected := m.incoming[key]
+			return key != hash && !protected
+		})
 		if !ok {
 			return io.ErrShortWrite
 		}
@@ -449,6 +482,11 @@ func (m *memoryBucket) Migrate(ctx context.Context, id *object.ID, dest storage.
 	if err != nil {
 		return err
 	}
+	release, err := storage.BeginMigration(dest, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	clog := log.Context(ctx)
 
 	var moveErr error

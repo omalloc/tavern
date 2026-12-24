@@ -163,13 +163,19 @@ func (c *Cache[K, V]) TopK(k int) []K {
 
 // LeastUsed returns the next eviction candidate, skipping the key being written.
 func (c *Cache[K, V]) LeastUsed(except K) (K, bool) {
+	return c.LeastUsedIf(func(key K) bool { return key != except })
+}
+
+// LeastUsedIf returns the first eligible key in eviction order.
+// eligible runs under the cache read lock and must not call back into the cache.
+func (c *Cache[K, V]) LeastUsedIf(eligible func(K) bool) (K, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	for freq := c.freqs.Front(); freq != nil; freq = freq.Next() {
 		entries := freq.Value.(*listEntry[K, V]).entries
 		for node := entries.Front(); node != nil; node = node.Next() {
 			key := node.Value.(*cacheEntry[K, V]).key
-			if key != except {
+			if eligible(key) {
 				return key, true
 			}
 		}
