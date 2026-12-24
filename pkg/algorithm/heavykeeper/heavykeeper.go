@@ -110,11 +110,8 @@ func (hk *HeavyKeeper) Clear() {
 	hk.mu.Lock()
 	defer hk.mu.Unlock()
 
-	for i := range hk.buckets {
-		for j := range hk.buckets[i] {
-			hk.buckets[i][j].count = 0
-			hk.buckets[i][j].fingerprint = 0
-		}
+	for _, row := range hk.buckets {
+		clear(row)
 	}
 }
 

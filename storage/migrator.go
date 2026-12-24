@@ -20,11 +20,15 @@ import (
 )
 
 var _ storage.Migrator = (*migratorStorage)(nil)
+var _ storage.PromotionPolicy = (*migratorStorage)(nil)
+
+const defaultPromotionConcurrency = 4
 
 type migratorStorage struct {
-	closed atomic.Bool
-	mu     sync.Mutex
-	log    *log.Helper
+	closed         atomic.Bool
+	mu             sync.Mutex
+	log            *log.Helper
+	promotionSlots chan struct{}
 
 	warmSelector storage.Selector // warm selector
 	hotSelector  storage.Selector // hot selector
@@ -157,11 +161,44 @@ func (m *migratorStorage) reinit(config *conf.Storage) error {
 
 	// has enabled migration
 	if config.Migration != nil && config.Migration.Enabled {
+		limit := config.Migration.Promote.MaxConcurrency
+		if limit <= 0 {
+			limit = defaultPromotionConcurrency
+		}
+		m.promotionSlots = make(chan struct{}, limit)
 		for _, bucket := range m.Buckets() {
 			_ = bucket.SetMigration(m)
 		}
 	}
 	return nil
+}
+
+// CanPromote is called once per source after the warm fallback is resolved.
+func (m *migratorStorage) CanPromote(sourceLayer string) bool {
+	switch sourceLayer {
+	case storage.TypeCold:
+		return len(m.warmBucket) != 0
+	case storage.TypeWarm:
+		return len(m.hotBucket) != 0
+	default:
+		return false
+	}
+}
+
+func (m *migratorStorage) TryAcquirePromotion() bool {
+	if m.closed.Load() {
+		return false
+	}
+	select {
+	case m.promotionSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *migratorStorage) ReleasePromotion() {
+	<-m.promotionSlots
 }
 
 // Select implements [storage.Migrator].

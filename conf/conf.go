@@ -113,8 +113,9 @@ type DirAware struct {
 
 type (
 	Promote struct {
-		MinHits int           `json:"min_hits" yaml:"min_hits"` // 时间窗口内命中 >= N
-		Window  time.Duration `json:"window" yaml:"window"`     // 时间窗口 10m
+		MinHits        int           `json:"min_hits" yaml:"min_hits"`               // 时间窗口内命中 >= N
+		Window         time.Duration `json:"window" yaml:"window"`                   // 时间窗口 10m
+		MaxConcurrency int           `json:"max_concurrency" yaml:"max_concurrency"` // 全局自动升温并发上限
 	}
 	Demote struct {
 		MinHits   int           `json:"min_hits" yaml:"min_hits"`   // 时间窗口内命中 <= N

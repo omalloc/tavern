@@ -21,6 +21,8 @@ type evictionIndex struct {
 	entries map[string]*object.Metadata
 }
 
+func (db *evictionIndex) Close() error { return nil }
+
 func (db *evictionIndex) Get(_ context.Context, key []byte) (*object.Metadata, error) {
 	md, ok := db.entries[string(key)]
 	if !ok {

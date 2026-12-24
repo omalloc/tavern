@@ -1,7 +1,8 @@
 strict: true
+pidfile: /var/run/tavern.pid
 logger:
   level: info
-  caller: true
+  caller: false
   traceid: true
   nopid: true
   max_size: 10 # is the maximum size in megabytes of the log file before it gets rotated.
@@ -67,9 +68,6 @@ server:
     - "127.0.0.1"
 plugin:
   - name: qs-plugin
-    options:
-      option1: value1
-      option2: 2
   - name: purge
     options:
       threshold: 60
@@ -78,7 +76,7 @@ plugin:
         - "127.0.0.1"
         - "127.1"
         - "localhost"
-      log_path: ./logs/purge.log
+      log_path: /var/log/tavern/purge.log
   - name: verifier
     options:
       endpoint: https://crc-svc.omalloc.com/receive
@@ -92,38 +90,42 @@ storage:
   async_load: true
   eviction_policy: fifo # fifo, lru, lfu
   selection_policy: hashring # hashring, roundrobin
-  slice_size: 1048576 # 1MB
+  slice_size: 524288 # 512k
   migration:
-    enabled: false # enable tiering bucket
+    enabled: true # enable tiering bucket
     promote:
       min_hits: 10 # window hits to promote
       window: 1m # 1 minute window
+      # Only buckets with a higher tier track hits (up to 12 MiB per native bucket).
+      # At most 2 promotions per source bucket. Busy buckets retry on a later hit.
+      max_concurrency: 4 # global automatic promotion limit, default 4
+    # Native buckets demote on eviction by object count or disk usage (see below).
     demote:
-      min_hits: 2 # window hits to demote
+      min_hits: 1 # window hits to demote
       window: 5m # 5 minutes window
       occupancy: 75 # percent useage
   diraware:
     enabled: true # 默认 true
     store_path: /cache1/.diraware
-    auto_clear: true 
+    auto_clear: true
   buckets:
+    - path: inmemory
+      driver: memory
+      type: hot # requires migration.enabled
+      max_size_bytes: 1073741824 # default 1 GiB
     # Native buckets check filesystem usage every 10s. Eviction starts at 85%
     # and stops at 80%. At 95% new chunk writes pause until usage drops below 95%.
     # These fixed thresholds apply independently of max_object_limit and migration.
     - path: /cache1
-      type: normal
+      type: warm
       max_object_limit: 10000000
       db_config:
-        cache_size: 1024000000
-        mem_table_size: 256000000
+        cache_size: 134217728
+        mem_table_size: 16777216
         bytes_per_sync: 10240000
         wal_bytes_per_sync: 20480000
         wal_min_sync_interval: 5
         write_sync_mode: false
-#    - path: inmemory
-#      driver: memory
-#      type: hot # requires migration.enabled
-#      max_size_bytes: 104857600 # chunk data only, default 100 MiB
 upstream:
   balancing: wrr
   address:

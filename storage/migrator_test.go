@@ -3,6 +3,7 @@ package storage_test
 import (
 	"io"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -12,6 +13,52 @@ import (
 	"github.com/omalloc/tavern/contrib/log"
 	"github.com/omalloc/tavern/storage"
 )
+
+func TestWarmColdMigration(t *testing.T) {
+	ctx := t.Context()
+	s, err := storage.NewMigrator(&conf.Storage{
+		Driver: "native", DBType: "pebble", DBPath: ".indexdb",
+		Migration: &conf.Migration{Enabled: true, Promote: conf.Promote{
+			MinHits: 2, Window: time.Minute, MaxConcurrency: 1,
+		}},
+		Buckets: []*conf.Bucket{
+			{Path: t.TempDir(), Type: storagev1.TypeCold, MaxObjectLimit: 10},
+			{Path: t.TempDir(), Type: storagev1.TypeNormal, MaxObjectLimit: 1},
+		},
+	}, log.DefaultLogger)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	policy := s.(storagev1.PromotionPolicy)
+	require.False(t, policy.CanPromote(storagev1.TypeWarm))
+	require.True(t, policy.CanPromote(storagev1.TypeCold))
+	require.True(t, policy.TryAcquirePromotion())
+	require.False(t, policy.TryAcquirePromotion())
+
+	// An exhausted promotion budget must not prevent eviction to cold.
+	first := object.NewID("http://example.org/first")
+	second := object.NewID("http://example.org/second")
+	warm := s.SelectLayer(ctx, first, storagev1.TypeWarm)
+	cold := s.SelectLayer(ctx, first, storagev1.TypeCold)
+	for _, id := range []*object.ID{first, second} {
+		require.NoError(t, warm.Store(ctx, &object.Metadata{ID: id, LastRefUnix: time.Now().Unix()}))
+	}
+	require.Eventually(t, func() bool {
+		return warm.Objects() == 1 && cold.Objects() == 1
+	}, time.Second, time.Millisecond)
+	require.Same(t, cold, s.Select(ctx, first))
+	require.NoError(t, warm.Discard(ctx, second))
+
+	cold.Touch(ctx, first)
+	cold.Touch(ctx, first)
+	require.True(t, cold.Exist(ctx, first.Bytes()))
+	policy.ReleasePromotion()
+	cold.Touch(ctx, first)
+	require.Eventually(t, func() bool {
+		return warm.Exist(ctx, first.Bytes()) && !cold.Exist(ctx, first.Bytes())
+	}, time.Second, time.Millisecond)
+	require.NoError(t, s.Close())
+	require.False(t, policy.TryAcquirePromotion())
+}
 
 func TestMemoryHotEviction(t *testing.T) {
 	t.Run("object limit", func(t *testing.T) { testMemoryHotEviction(t, 1, 40) })
@@ -30,6 +77,10 @@ func testMemoryHotEviction(t *testing.T, maxObjects int, maxBytes uint64) {
 	}, log.DefaultLogger)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	policy := s.(storagev1.PromotionPolicy)
+	require.True(t, policy.CanPromote(storagev1.TypeWarm))
+	require.False(t, policy.CanPromote(storagev1.TypeHot))
 
 	first := object.NewID("http://example.com/a")
 	second := object.NewID("http://example.com/b")

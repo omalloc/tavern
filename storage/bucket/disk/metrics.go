@@ -31,6 +31,12 @@ var (
 		Help:      "The total number of cache object migrations between tiers",
 	}, []string{"bucket", "direction"})
 
+	cachePromotionSkippedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: pkgmetrics.Namespace,
+		Name:      "cache_promotion_skipped_total",
+		Help:      "Promotion attempts skipped because a concurrency limit was reached",
+	}, []string{"bucket"})
+
 	// cacheObjectsGauge tracks the current number of cached objects per bucket.
 	// Labels: bucket
 	cacheObjectsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -45,6 +51,7 @@ func init() {
 		indexdbOperationDuration,
 		diskIOBytesTotal,
 		cacheMigrationTotal,
+		cachePromotionSkippedTotal,
 		cacheObjectsGauge,
 	)
 }

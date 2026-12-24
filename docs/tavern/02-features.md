@@ -230,18 +230,17 @@ storage:
   migration:
     enabled: true
     promote:
-      min_hits: 10        # 在时间窗口内命中 ≥ N 次则提升
-      window: 1m          # 时间窗口
-    demote:
-      min_hits: 2         # 在时间窗口内命中 ≤ N 次则降级
-      window: 5m          # 时间窗口
-      occupancy: 75       # 存储使用率超过此比例触发降级
+      min_hits: 10
+      window: 1m
+      max_concurrency: 4
 ```
 
-**行为：**
-- **Promote (提升)**: Hot bucket 中的对象在 `window` 内访问次数 ≥ `min_hits` → 迁移到更快的存储层
-- **Demote (降级)**: Warm bucket 中的对象在 `window` 内访问次数 ≤ `min_hits` + 存储使用率 > `occupancy%` → 迁移到更慢的存储层
-- 迁移操作：`bucket.Migrate(ctx, id, destBucket)` → 复制对象数据与元数据 → 从源桶删除
+**自动升温**按 cold → warm → hot 逐级进行。磁盘桶只在配置了相邻上层时统计热度。`Touch` 记录一次访问，`Lookup` 读取元数据。窗口内估算的访问次数达到 `min_hits` 后，该对象可以升温。
+
+- 每个可升温磁盘桶的 HeavyKeeper 统计表最多约 12 MiB（64 位）。2 个 warm 桶加 6 个 cold 桶、没有 hot 层时，只有 6 个 cold 桶需要统计表，合计最多约 72 MiB。该上限不影响 `max_object_limit` 控制的对象数量。
+- `max_concurrency` 限制单个存储实例内同时执行的自动升温任务数，未设置或小于等于零时取 4。每个源桶最多同时升温 2 个对象。同一对象不会重复提交。并发已满时跳过本次尝试，后续访问可重试。通过 `tr_tavern_cache_promotion_skipped_total` 查看各桶跳过的次数。
+
+**降温**按 hot → warm → cold 逐级进行。每个磁盘桶的淘汰任务串行执行，独立于升温并发限制。磁盘桶按对象数上限和磁盘水位触发淘汰，当前不使用 `demote.min_hits`、`demote.window` 和 `demote.occupancy`。迁移时先复制分片并写入目标元数据，成功后清除源对象。
 
 **代码路径：** `storage/migrator.go`
 

@@ -139,6 +139,7 @@ func (d *diskBucket) evictOne(key object.IDHash, pressure bool) error {
 	if migration != nil && (d.storeType == storage.TypeWarm || d.storeType == storage.TypeHot) {
 		if err := migration.Demote(ctx, md.ID, d); err == nil {
 			d.cache.Remove(key)
+			cacheMigrationTotal.WithLabelValues(d.ID(), "demote").Inc()
 			bucket.Evictions.WithLabelValues(d.ID(), "demote").Inc()
 			return nil
 		} else {

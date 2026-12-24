@@ -70,6 +70,14 @@ type Migration interface {
 	Promote(ctx context.Context, id *object.ID, src Bucket) error
 }
 
+// PromotionPolicy lets a migrator share a non-blocking admission limit across
+// source buckets. Each successful acquisition requires one release.
+type PromotionPolicy interface {
+	CanPromote(sourceLayer string) bool
+	TryAcquirePromotion() bool
+	ReleasePromotion()
+}
+
 type Migrator interface {
 	Storage
 

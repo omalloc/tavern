@@ -32,6 +32,12 @@ import (
 
 var _ storage.Bucket = (*diskBucket)(nil)
 
+const (
+	// Three rows of 16-byte counters use at most 12 MiB per source bucket.
+	maxPromotionWidth      = 1 << 18
+	maxPromotionsPerBucket = 2
+)
+
 type diskBucket struct {
 	opt              *storage.BucketConfig
 	path             string
@@ -42,7 +48,6 @@ type diskBucket struct {
 	weight           int
 	sharedkv         storage.SharedKV
 	indexdb          storage.IndexDB
-	hasMigration     bool
 	migration        storage.Migration
 	hkPromote        *heavykeeper.HeavyKeeper
 	lastPromoteReset time.Time
@@ -60,31 +65,19 @@ type diskBucket struct {
 
 func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
 	bucket := &diskBucket{
-		opt:          opt,
-		path:         opt.Path,
-		dbPath:       opt.DBPath,
-		driver:       opt.Driver,
-		storeType:    opt.Type,
-		asyncLoad:    opt.AsyncLoad,
-		hasMigration: opt.Migration != nil && opt.Migration.Enabled,
-		weight:       100, // default weight
-		sharedkv:     sharedkv,
-		cache:        lru.New[object.IDHash, storage.Mark](0),
-		checkLimit:   make(chan struct{}, 1),
-		fileFlag:     os.O_RDONLY,
-		fileMode:     fs.FileMode(0o755),
-		stop:         make(chan struct{}, 1),
-	}
-
-	if opt.Migration != nil && opt.Migration.Enabled {
-		// Default width 4096 if not set or small
-		width := opt.MaxObjectLimit
-		if width < 4096 {
-			width = 4096
-		}
-		bucket.promoting = make(map[object.IDHash]bool)
-		bucket.hkPromote = heavykeeper.New(3, width, 0.9)
-		bucket.lastPromoteReset = time.Now()
+		opt:        opt,
+		path:       opt.Path,
+		dbPath:     opt.DBPath,
+		driver:     opt.Driver,
+		storeType:  opt.Type,
+		asyncLoad:  opt.AsyncLoad,
+		weight:     100, // default weight
+		sharedkv:   sharedkv,
+		cache:      lru.New[object.IDHash, storage.Mark](0),
+		checkLimit: make(chan struct{}, 1),
+		fileFlag:   os.O_RDONLY,
+		fileMode:   fs.FileMode(0o755),
+		stop:       make(chan struct{}, 1),
 	}
 
 	// hard code of check os.
@@ -281,15 +274,7 @@ func (d *diskBucket) Lookup(ctx context.Context, id *object.ID) (*object.Metadat
 	start := time.Now()
 	md, err := d.indexdb.Get(ctx, id.Bytes())
 	indexdbOperationDuration.With(prometheus.Labels{"op": "get", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
-	if err == nil && md != nil {
-		d.touch(ctx, id)
-	}
 	return md, err
-}
-
-// Touch implements [storage.Bucket].
-func (d *diskBucket) Touch(ctx context.Context, id *object.ID) {
-	d.touch(ctx, id)
 }
 
 // Remove implements storage.Bucket.
@@ -366,44 +351,59 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	return nil
 }
 
-func (d *diskBucket) touch(_ context.Context, id *object.ID) {
+// Touch records an access once the cache processor has selected the object.
+// Metadata lookups (including Vary probes and PURGE) do not count as hits.
+func (d *diskBucket) Touch(_ context.Context, id *object.ID) {
 	d.promMu.Lock()
 	defer d.promMu.Unlock()
-	mark := d.cache.Get(id.Hash())
-	if mark == nil {
-		return
-	}
-	if mark.LastAccess() <= 0 {
+	key := id.Hash()
+	mark := d.cache.Get(key)
+	if mark == nil || mark.LastAccess() == 0 {
 		return
 	}
 
-	mark.SetLastAccess(time.Now().Unix())
+	now := time.Now()
+	mark.SetLastAccess(now.Unix())
 	mark.SetRefs(mark.Refs() + 1)
 
-	// 如果迁移开启的，则进行计算窗口期是否满足迁移配置
-	if d.hasMigration {
-		// promote check
-		if d.opt.Migration.Promote.Window > 0 && time.Since(d.lastPromoteReset) > d.opt.Migration.Promote.Window {
-			d.hkPromote.Clear()
-			d.lastPromoteReset = time.Now()
-		}
-		d.hkPromote.Add(id.Bytes())
-		hits := d.hkPromote.Query(id.Bytes())
-		migration := d.migration
-		if migration != nil && hits >= uint32(d.opt.Migration.Promote.MinHits) && !d.promoting[id.Hash()] {
-			d.promoting[id.Hash()] = true
-			d.workers.Go(func() {
-				if err := migration.Promote(context.Background(), id, d); err != nil {
-					log.Warnf("promote %s failed: %v", id.Key(), err)
-				} else {
-					cacheMigrationTotal.WithLabelValues(d.ID(), "promote").Inc()
-				}
-				d.promMu.Lock()
-				delete(d.promoting, id.Hash())
-				d.promMu.Unlock()
-			})
-		}
+	if d.hkPromote == nil {
+		return
 	}
+	cfg := d.opt.Migration.Promote
+	if cfg.Window > 0 && now.Sub(d.lastPromoteReset) >= cfg.Window {
+		d.hkPromote.Clear()
+		d.lastPromoteReset = now
+	}
+	d.hkPromote.Add(id.Bytes())
+	if d.promoting[key] || d.hkPromote.Query(id.Bytes()) < uint32(cfg.MinHits) {
+		return
+	}
+
+	// Reserve both slots before starting a worker. A later touch can retry
+	// without queueing work or blocking the request on disk I/O.
+	migration := d.migration
+	policy, _ := migration.(storage.PromotionPolicy)
+	if len(d.promoting) >= maxPromotionsPerBucket || (policy != nil && !policy.TryAcquirePromotion()) {
+		cachePromotionSkippedTotal.WithLabelValues(d.ID()).Inc()
+		return
+	}
+	d.promoting[key] = true
+	d.workers.Go(func() {
+		defer func() {
+			d.promMu.Lock()
+			delete(d.promoting, key)
+			d.promMu.Unlock()
+			if policy != nil {
+				policy.ReleasePromotion()
+			}
+		}()
+		ctx := context.Background()
+		if err := migration.Promote(ctx, id, d); err != nil {
+			log.Context(ctx).Warnf("promote %s failed: %v", id.Key(), err)
+		} else {
+			cacheMigrationTotal.WithLabelValues(d.ID(), "promote").Inc()
+		}
+	})
 }
 
 // HasBad implements storage.Bucket.
@@ -560,15 +560,38 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 		return err
 	}
 
-	cacheMigrationTotal.WithLabelValues(d.ID(), "demote").Inc()
 	return nil
 }
 
-// SetMigration implements storage.Bucket.
+func promotionWidth(objectLimit int) int {
+	return min(max(objectLimit, 4096), maxPromotionWidth)
+}
+
+// SetMigration runs after the migrator has discovered all destination tiers.
 func (d *diskBucket) SetMigration(migration storage.Migration) error {
 	d.promMu.Lock()
 	defer d.promMu.Unlock()
+	select {
+	case <-d.stop:
+		return os.ErrClosed
+	default:
+	}
+	// Keep the demotion callback even if this bucket has no promotion target.
 	d.migration = migration
+	policy, _ := migration.(storage.PromotionPolicy)
+	if migration == nil || d.opt.Migration == nil || !d.opt.Migration.Enabled ||
+		(d.storeType != storage.TypeWarm && d.storeType != storage.TypeCold) ||
+		(policy != nil && !policy.CanPromote(d.storeType)) {
+		d.hkPromote = nil
+		return nil
+	}
+	if d.hkPromote == nil {
+		d.hkPromote = heavykeeper.New(3, promotionWidth(d.opt.MaxObjectLimit), 0.9)
+		d.lastPromoteReset = time.Now()
+		if d.promoting == nil {
+			d.promoting = make(map[object.IDHash]bool)
+		}
+	}
 	return nil
 }
 
@@ -581,6 +604,7 @@ func (d *diskBucket) Close() error {
 		close(d.stop)
 	}
 	d.migration = nil
+	d.hkPromote = nil
 	d.promMu.Unlock()
 	d.workers.Wait()
 	return d.writes.Close(d.indexdb.Close)

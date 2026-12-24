@@ -733,11 +733,11 @@ flowchart TD
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Cold: 初始缓存
+    [*] --> Warm: 未命中时写入
     Cold --> Warm: Promote<br/>(window 内 hits ≥ min_hits)
     Warm --> Hot: Promote<br/>(window 内 hits ≥ min_hits)
-    Hot --> Warm: Demote<br/>(window 内 hits ≤ min_hits<br/>+ occupancy > threshold)
-    Warm --> Cold: Demote<br/>(window 内 hits ≤ min_hits<br/>+ occupancy > threshold)
+    Hot --> Warm: Demote<br/>(触发淘汰)
+    Warm --> Cold: Demote<br/>(触发淘汰)
 
     note right of Hot: 最快存储层
     note right of Cold: 最慢存储层
