@@ -282,8 +282,10 @@ func (m *memoryBucket) Store(ctx context.Context, meta *object.Metadata) error {
 
 	hash := meta.ID.Hash()
 	var missing bool
+	var count int
 	e := m.cache.Peek(hash)
 	meta.Chunks.Range(func(i uint32) {
+		count++
 		if e == nil || e.chunks[i] == nil {
 			missing = true
 		}
@@ -296,6 +298,23 @@ func (m *memoryBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	}
 	if err := m.makeRoom(ctx, hash, 0); err != nil {
 		return err
+	}
+	// Independent range fills can commit snapshots taken before a sibling
+	// finished. The chunk map also contains uncommitted writes, so only
+	// recover bits from the last successful Store under the same lock.
+	if e != nil && e.stored && !meta.IsVary() && count < len(e.chunks) {
+		prev, err := m.indexdb.Get(ctx, hash[:])
+		if err != nil {
+			return err
+		}
+		if sameRepresentation(prev, meta) {
+			merged := *meta
+			merged.Chunks = prev.Chunks
+			if len(meta.Chunks) != 0 {
+				merged.Chunks.Or(meta.Chunks)
+			}
+			meta = &merged
+		}
 	}
 	if err := m.indexdb.Set(ctx, meta.ID.Bytes(), meta); err != nil {
 		return err
@@ -321,6 +340,12 @@ func (m *memoryBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	}
 
 	return nil
+}
+
+func sameRepresentation(a, b *object.Metadata) bool {
+	return a.Size == b.Size && a.BlockSize == b.BlockSize && a.Flags == b.Flags &&
+		a.Headers.Get("ETag") == b.Headers.Get("ETag") &&
+		a.Headers.Get("Last-Modified") == b.Headers.Get("Last-Modified")
 }
 
 func (m *memoryBucket) entry(hash object.IDHash) *entry {
