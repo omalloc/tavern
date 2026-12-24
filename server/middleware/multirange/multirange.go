@@ -1,7 +1,6 @@
 package multirange
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -10,14 +9,15 @@ import (
 	"strconv"
 
 	configv1 "github.com/omalloc/tavern/api/defined/v1/middleware"
-	"github.com/omalloc/tavern/contrib/log"
 	"github.com/omalloc/tavern/pkg/traces"
 	xhttp "github.com/omalloc/tavern/pkg/x/http"
 	"github.com/omalloc/tavern/pkg/x/http/rangecontrol"
 	"github.com/omalloc/tavern/server/middleware"
 )
 
-type middlewareOption struct{}
+type middlewareOption struct {
+	Merge bool `json:"merge" yaml:"merge"`
+}
 
 func init() {
 	middleware.Register("multirange", Middleware)
@@ -29,116 +29,134 @@ func Middleware(c *configv1.Middleware) (middleware.Middleware, func(), error) {
 		return nil, nil, err
 	}
 
-	cleanup := func() {}
-
 	return func(origin http.RoundTripper) http.RoundTripper {
-		return middleware.RoundTripperFunc(func(req *http.Request) (resp *http.Response, err error) {
-			// parse Range header
-			rawRange := req.Header.Get("Range")
-			if rawRange == "" {
+		return middleware.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			raw := req.Header.Get("Range")
+			if raw == "" {
 				return origin.RoundTrip(req)
 			}
 
-			// 检测是否有多个 Range，如果只有一个 Range，则直接传递给下游
-			rangeSet, err := rangecontrol.Parse(rawRange, math.MaxInt32)
+			// Validate syntax without dropping large suffixes before we know the size.
+			specs, err := rangecontrol.Parse(raw, math.MaxInt64)
 			if err != nil {
-				headers := make(http.Header)
-				headers.Set("X-Error", err.Error())
-				return nil, xhttp.NewBizError(http.StatusRequestedRangeNotSatisfiable, headers)
+				return nil, rangeError(-1, err.Error())
 			}
-
-			// Single suffix range: pass through to next layer (P0)
-			if len(rangeSet) <= 1 {
+			if len(specs) <= 1 {
 				return origin.RoundTrip(req)
 			}
 
-			header := make(http.Header)
-			head, err1 := prefetchResource(req, origin)
-			if err1 != nil {
-				return nil, err1
+			head, err := prefetchResource(req, origin)
+			if err != nil {
+				return nil, err
 			}
 			if head.Body != nil {
-
 				_ = head.Body.Close()
 			}
 
-			objSize := uint64(head.ContentLength) // ContentLength 不一定存在
-			cr, err := rangecontrol.ParseContentRange(head.Header.Get("Content-Range"))
-			if err == nil && cr.Size > 0 {
-				// 如果源站支持 Range 头响应，则使用其总大小
-				objSize = uint64(cr.Size)
-			}
-
-			// If ranges were silently dropped (objSize unknown), reject.
-			if objSize <= 0 {
-				headers := make(http.Header)
-				headers.Set("X-Error", "unable to resolve range without object size")
-				return nil, xhttp.NewBizError(http.StatusRequestedRangeNotSatisfiable, headers)
-			}
-
-			byteRanges, err := rangecontrol.Parse(rawRange, objSize)
-			if err != nil {
-				// Range 解析失败，返回 416
-				headers := make(http.Header)
-				headers.Set("X-Error", err.Error())
-				return nil, xhttp.NewBizError(http.StatusRequestedRangeNotSatisfiable, headers)
-			}
-
-			mergedByteRanges := rangecontrol.MergeRanges(byteRanges)
-			if len(mergedByteRanges) <= 1 {
-				return origin.RoundTrip(req)
-			}
-
-			ctype := head.Header.Get("Content-Type")
-			xhttp.CopyHeadersWithout(header, head.Header, "Content-Length", "Content-Range", "Content-Type")
-
-			sendSize := rangesMIMESize(byteRanges, ctype, objSize)
-			pr, pw := io.Pipe()
-			mw := multipart.NewWriter(pw)
-
-			go func() {
-				for _, ra := range byteRanges {
-					part, err3 := mw.CreatePart(ra.MimeHeader(ctype, objSize))
-					if err3 != nil {
-						log.Errorf("create part failed: %s", err3)
-						_ = pw.CloseWithError(err3)
-						return
-					}
-
-					// copy request-id
-					newTr := traces.FromContext(req.Context()).Clone()
-					newTr.RequestID = fmt.Sprintf("%s@%d-%d", newTr.RequestID, ra.Start, ra.End)
-					workerRequest := req.Clone(req.Context())
-					workerRequest = workerRequest.WithContext(traces.NewContext(workerRequest.Context(), newTr))
-
-					workerRequest.Header.Set("Range", ra.String())
-					raResp, err3 := origin.RoundTrip(workerRequest)
-					if err3 != nil {
-						_ = pw.CloseWithError(err3)
-						return
-					}
-					if _, err3 = io.Copy(part, raResp.Body); err3 != nil &&
-						!errors.Is(err3, io.EOF) {
-
-						_ = pw.CloseWithError(err3)
-						return
-					}
+			size := head.ContentLength
+			if value := head.Header.Get("Content-Range"); value != "" || head.StatusCode == http.StatusPartialContent {
+				// The probe's Content-Length may describe only byte 0.
+				cr, err := rangecontrol.ParseContentRange(value)
+				if err != nil {
+					return nil, rangeError(-1, err.Error())
 				}
-				_ = mw.Close()
-				_ = pw.Close()
-			}()
+				size = cr.Size
+			}
+			if size <= 0 {
+				return nil, rangeError(size, "unable to resolve range without object size")
+			}
 
-			// 写入响应头部
-			header.Set("Accept-Ranges", "bytes")
-			header.Set("Content-Length", strconv.FormatInt(sendSize, 10))
-			header.Set("Content-Type", mw.FormDataContentType())
-			return &http.Response{
-				StatusCode: http.StatusPartialContent,
-				Header:     header,
-				Body:       pr,
-			}, nil
+			ranges, err := rangecontrol.ParseRange(raw, size)
+			if err != nil {
+				return nil, rangeError(size, err.Error())
+			}
+			if opts.Merge {
+				ranges = rangecontrol.MergeRanges(ranges)
+			}
+			if len(ranges) == 1 {
+				// The caching layer reads only the first range in a request.
+				single := req.Clone(req.Context())
+				single.Header.Set("Range", ranges[0].String())
+				return origin.RoundTrip(single)
+			}
+			return multipartResponse(req, origin, head.Header, ranges, size)
 		})
-	}, cleanup, nil
+	}, middleware.EmptyCleanup, nil
+}
+
+func rangeError(size int64, msg string) error {
+	h := make(http.Header)
+	h.Set("X-Error", msg)
+	if size >= 0 {
+		h.Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+	}
+	return xhttp.NewBizError(http.StatusRequestedRangeNotSatisfiable, h)
+}
+
+func multipartResponse(req *http.Request, origin http.RoundTripper, head http.Header, ranges []rangecontrol.ByteRange, size int64) (*http.Response, error) {
+	ctype := head.Get("Content-Type")
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	length, err := rangesMIMESize(ranges, ctype, size, mw.Boundary())
+	if err != nil {
+		return nil, err
+	}
+
+	header := make(http.Header)
+	xhttp.CopyHeadersWithout(header, head, "Content-Length", "Content-Range", "Content-Type")
+	header.Set("Accept-Ranges", "bytes")
+	header.Set("Content-Length", strconv.FormatInt(length, 10))
+	header.Set("Content-Type", "multipart/byteranges; boundary="+mw.Boundary())
+	resp := &http.Response{
+		StatusCode:    http.StatusPartialContent,
+		Header:        header,
+		ContentLength: length,
+		Body:          http.NoBody,
+	}
+	if req.Method == http.MethodHead {
+		return resp, nil
+	}
+
+	resp.Body = pr
+	// Snapshot the trace before the caller starts recording the response.
+	trace := traces.FromContext(req.Context()).Clone()
+	go func() {
+		for _, ra := range ranges {
+			part, err := mw.CreatePart(ra.MimeHeader(ctype, uint64(size)))
+			if err == nil {
+				err = writeRange(part, req, origin, ra, trace)
+			}
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+		}
+		_ = pw.CloseWithError(mw.Close())
+	}()
+	return resp, nil
+}
+
+func writeRange(dst io.Writer, req *http.Request, origin http.RoundTripper, ra rangecontrol.ByteRange, trace *traces.Trace) error {
+	tr := trace.Clone()
+	tr.RequestID = fmt.Sprintf("%s@%d-%d", tr.RequestID, ra.Start, ra.End)
+	sub := req.Clone(traces.NewContext(req.Context(), tr))
+	sub.Header.Set("Range", ra.String())
+	resp, err := origin.RoundTrip(sub)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("unexpected status %d for %s", resp.StatusCode, ra.String())
+	}
+	n, err := io.Copy(dst, resp.Body)
+	if err != nil {
+		return err
+	}
+	if n != ra.Length() {
+		return fmt.Errorf("received %d bytes for %s, expected %d", n, ra.String(), ra.Length())
+	}
+	return nil
 }
 
 // 发起 HEAD 请求获取资源信息; content-type, content-length

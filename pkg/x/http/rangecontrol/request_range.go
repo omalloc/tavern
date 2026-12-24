@@ -130,7 +130,8 @@ var (
 	ErrInvalid = errors.New("invalid range")
 )
 
-// ParseRange parses a Range header string as per RFC 7233.
+// ParseRange resolves a Range header against a known size. Both offsets
+// are inclusive, as required by ByteRange.Length and ByteRange.String.
 // ErrNoOverlap is returned if none of the ranges overlap.
 // ErrInvalid is returned if s is invalid range.
 func ParseRange(s string, size int64) ([]ByteRange, error) { // nolint:gocognit
@@ -167,11 +168,12 @@ func ParseRange(s string, size int64) ([]ByteRange, error) { // nolint:gocognit
 			if i < 0 || err != nil {
 				return nil, ErrInvalid
 			}
-			if i > size {
-				i = size
+			if i == 0 || size <= 0 {
+				noOverlap = true
+				continue
 			}
-			r.Start = size - i
-			r.End = size - r.Start
+			r.Start = max(0, size-i)
+			r.End = size - 1
 		} else {
 			i, err := strconv.ParseInt(start, 10, 64)
 			if err != nil || i < 0 {
@@ -186,16 +188,13 @@ func ParseRange(s string, size int64) ([]ByteRange, error) { // nolint:gocognit
 			r.Start = i
 			if end == "" {
 				// If no end is specified, range extends to end of the file.
-				r.End = size - r.Start
+				r.End = size - 1
 			} else {
 				i, err := strconv.ParseInt(end, 10, 64)
 				if err != nil || r.Start > i {
 					return nil, ErrInvalid
 				}
-				if i >= size {
-					i = size - 1
-				}
-				r.End = i - r.Start + 1
+				r.End = min(i, size-1)
 			}
 		}
 		ranges = append(ranges, r)

@@ -46,6 +46,27 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseRangeKnownSize(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		size   int64
+		want   []ByteRange
+		err    error
+	}{
+		{"bytes=0-0,5-7,8-10", 10, []ByteRange{{0, 0}, {5, 7}, {8, 9}}, nil},
+		{"bytes=-3,6-,-20", 10, []ByteRange{{7, 9}, {6, 9}, {0, 9}}, nil},
+		{"bytes=10-,-0,9-9", 10, []ByteRange{{9, 9}}, nil},
+		{"bytes=10-,-0", 10, nil, ErrNoOverlap},
+		{"bytes=0-,-1", 0, nil, ErrNoOverlap},
+		{"bytes=0-1,5-4", 10, nil, ErrInvalid},
+	} {
+		got, err := ParseRange(tc.header, tc.size)
+		if !reflect.DeepEqual(got, tc.want) || err != tc.err {
+			t.Errorf("ParseRange(%q, %d) = %v, %v, want %v, %v", tc.header, tc.size, got, err, tc.want, tc.err)
+		}
+	}
+}
+
 func TestSortRanges(t *testing.T) {
 	tests := []struct {
 		name string

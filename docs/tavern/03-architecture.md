@@ -327,15 +327,12 @@ func (r *recovery) RoundTrip(req *http.Request) (*http.Response, error) {
 
 **文件：** `server/middleware/multirange/multirange.go`
 
-```go
-type MultiRange struct {
-    merge bool  // 是否合并多个 range 为单一响应
-}
-```
+对多区间请求，先按文件实际大小裁剪区间，忽略完全越界的区间。以 `Range: bytes=0-100,80-150` 为例，假设文件至少有 151 字节。
 
-**行为：**
-- `merge: false` (默认): 每个 Range 返回独立的 Part
-- 处理 `Range: bytes=0-100,200-300` 格式
+- 默认 `merge: false` 按请求顺序返回两个独立的 Part，重叠的字节在两段中都会保留。
+- 设置 `merge: true` 后，按起点排序并合并相邻或重叠的区间。此例返回单段 `bytes 0-150`。
+
+处理后有多个区间时返回 `206 multipart/byteranges`，`Content-Length` 包含各段数据、分段头和边界。只剩一个区间时返回普通单段 `206`。所有区间都越界时返回 `416` 和 `Content-Range: bytes */文件大小`。
 
 #### 3.3.4 Caching — 缓存核心
 

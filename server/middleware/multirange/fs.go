@@ -1,7 +1,7 @@
-// countingWriter counts how many bytes have been written to it.
 package multirange
 
 import (
+	"math"
 	"mime/multipart"
 
 	"github.com/omalloc/tavern/pkg/x/http/rangecontrol"
@@ -14,16 +14,27 @@ func (w *countingWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-// rangesMIMESize returns the number of bytes it takes to encode the
-// provided ranges as a multipart response.
-func rangesMIMESize(ranges []rangecontrol.ByteRange, contentType string, contentSize uint64) (encSize int64) {
+// Count the actual MIME framing without buffering any response payload.
+func rangesMIMESize(ranges []rangecontrol.ByteRange, contentType string, contentSize int64, boundary string) (int64, error) {
 	var w countingWriter
 	mw := multipart.NewWriter(&w)
-	for _, ra := range ranges {
-		mw.CreatePart(ra.MimeHeader(contentType, contentSize))
-		encSize += ra.Length()
+	if err := mw.SetBoundary(boundary); err != nil {
+		return 0, err
 	}
-	mw.Close()
-	encSize += int64(w)
-	return
+	for _, ra := range ranges {
+		if _, err := mw.CreatePart(ra.MimeHeader(contentType, uint64(contentSize))); err != nil {
+			return 0, err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return 0, err
+	}
+	size := int64(w)
+	for _, ra := range ranges {
+		if ra.Length() > math.MaxInt64-size {
+			return 0, rangeError(contentSize, "multipart content length overflow")
+		}
+		size += ra.Length()
+	}
+	return size, nil
 }
