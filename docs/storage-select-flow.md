@@ -293,6 +293,10 @@ func (c *Consistent) Set(caches []Node) {
 
 **总虚拟节点数** = `∑(20 × Bucket.Weight)`，例如 3 个 Bucket 各权重 10 → 600 个虚拟节点。
 
+`storage.buckets[].weight` 只在同一层内生效。未配置或小于等于 0 时使用 100，超过 1000 时按 1000 计算。两块 warm 盘分别设为 100 和 300 时，大量不同的对象 ID 约按 1∶3 分配。权重较小时，虚拟节点较少，实际比例可能偏差较大。
+
+同一层的 Bucket 需要不同的 ID。磁盘和具名内存 Bucket 使用配置的 `path` 作为 ID。内存 Bucket 省略 `path` 或使用 `inmemory` 时，保留默认 ID `/`。调整权重会改变部分对象的落盘位置，已有缓存不会自动搬迁。
+
 ---
 
 ## 5. DirAware 目录感知包装

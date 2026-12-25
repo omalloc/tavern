@@ -23,6 +23,7 @@ type (
 		Path           string           `json:"path" yaml:"path"`                         // local path or ?
 		Driver         string           `json:"driver" yaml:"driver"`                     // native, custom-driver
 		Type           string           `json:"type" yaml:"type"`                         // normal, cold, hot, fastmemory
+		Weight         int              `json:"weight" yaml:"weight"`                     // relative weight within the same tier
 		DBType         string           `json:"db_type" yaml:"db_type"`                   // boltdb, badgerdb, pebble
 		DBPath         string           `json:"db_path" yaml:"db_path"`                   // db path, defult: <bucket_path>/.indexdb
 		AsyncLoad      bool             `json:"async_load" yaml:"async_load"`             // load metadata async
@@ -33,3 +34,11 @@ type (
 		DBConfig       map[string]any   `json:"db_config" yaml:"db_config"`               // custom db config
 	}
 )
+
+// SelectionWeight preserves the original ring for unconfigured buckets.
+func (c *BucketConfig) SelectionWeight() int {
+	if c.Weight <= 0 {
+		return 100
+	}
+	return min(c.Weight, 1000)
+}

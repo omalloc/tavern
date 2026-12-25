@@ -44,6 +44,7 @@ func mergeConfig(global *globalBucketOption, bucket *conf.Bucket) *storage.Bucke
 		Path:           bucket.Path,
 		Driver:         bucket.Driver,
 		Type:           bucket.Type,
+		Weight:         bucket.Weight,
 		DBType:         bucket.DBType,
 		DBPath:         bucket.DBPath,
 		MaxObjectLimit: bucket.MaxObjectLimit,

@@ -119,6 +119,7 @@ storage:
     # These fixed thresholds apply independently of max_object_limit and migration.
     - path: /cache1
       type: warm
+      weight: 100 # Relative weight within this tier (1-1000). Missing or non-positive values use 100.
       max_object_limit: 10000000
       db_config:
         cache_size: 134217728
