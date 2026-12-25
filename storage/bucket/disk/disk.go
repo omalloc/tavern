@@ -74,7 +74,7 @@ func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, 
 		driver:     opt.Driver,
 		storeType:  opt.Type,
 		asyncLoad:  opt.AsyncLoad,
-		weight:     100, // default weight
+		weight:     opt.SelectionWeight(),
 		sharedkv:   sharedkv,
 		cache:      lru.New[object.IDHash, storage.Mark](0),
 		checkLimit: make(chan struct{}, 1),
