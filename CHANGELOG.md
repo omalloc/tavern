@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] (https://github.com/omalloc/tavern/compare/v1.4.0...v1.4.1) (2026-12-25)
+
+### Fixed
+
+- preserve requested bytes and correct multipart headers ([ed32b66](https://github.com/omalloc/tavern/commit/ed32b66019d9a839cffd1ccaaaa0bc9da32f2cfc))
+
+- preserve committed memory chunks across range fills ([723b48f](https://github.com/omalloc/tavern/commit/723b48fdc0041cd214e6f3b5868a08fe5c0d55fb))
+
+- preserve tail chunks in migrations ([99d5692](https://github.com/omalloc/tavern/commit/99d569213a006b62c4fc39a639eaf670d557b48b))
+
+- add promotion cooldown after demotion ([70e4bf5](https://github.com/omalloc/tavern/commit/70e4bf5e38f6db51885b74050bee4be319738696))
+
+- protect in-flight migration targets ([caaa7e5](https://github.com/omalloc/tavern/commit/caaa7e516dadce1e3e37497ca6a4de48412fc3ca))
+
+- bound promotion concurrency ([2b97556](https://github.com/omalloc/tavern/commit/2b975564ef691a1d152b4dc91e3c01bb58c879ef))
+
 ## [1.4.0] (https://github.com/omalloc/tavern/compare/v1.3.0...v1.4.0) (2026-12-23)
 
 ### Added
@@ -14,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- serialize release preparation and publishing ([ff95d69](https://github.com/omalloc/tavern/commit/ff95d695681b5aba30d396cc2d18c36a8b9e2e73))
+- serialize release preparation and publishing ([#66](https://github.com/omalloc/tavern/pull/66))
 
 ## [1.3.0] (https://github.com/omalloc/tavern/compare/v1.2.0...v1.3.0) (2026-12-22)
 
@@ -69,11 +85,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - preserve full response on multi-gap range fills ([208827d](https://github.com/omalloc/tavern/commit/208827d1eca9d0391625059e00ef1f6314420eee))
 
-- allow requests over Unix sockets ([17869df](https://github.com/omalloc/tavern/commit/17869df7f599ab3a1d32e081a28eb980df08aeb2))
+- allow requests over Unix sockets ([#65](https://github.com/omalloc/tavern/pull/65))
 
 - preserve opaque Vary values and bound cache locking memory ([95a8dca](https://github.com/omalloc/tavern/commit/95a8dca323643c0b7c7be665fad321d7cffe5015))
 
-- improve suffix range and open-ended range handling (issue #63) ([008e8b6](https://github.com/omalloc/tavern/commit/008e8b625fcfb14d38c40c501b566f8d0432407e))
+- improve suffix range and open-ended range handling (issue #63) ([#64](https://github.com/omalloc/tavern/pull/64))
 
 - merge old chunks in Store method ([d14c9f0](https://github.com/omalloc/tavern/commit/d14c9f0d236130a51373fabf4119324aefbf6d52))
 
@@ -85,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - implement collapsed forwarding for object and chunk requests with tests ([473e921](https://github.com/omalloc/tavern/commit/473e921db46777b30bce8495c86b1d65c4d7533c))
 
-- add comprehensive Prometheus metrics across cache, proxy, server, and storage layers ([753da1c](https://github.com/omalloc/tavern/commit/753da1c450a77cf436bbe05d66f3fe624cd4ab8d))
+- add comprehensive Prometheus metrics across cache, proxy, server, and storage layers ([#62](https://github.com/omalloc/tavern/pull/62))
 
 
 ### Changed
@@ -104,7 +120,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- update caching middleware to handle cache bypass and improve error handling ([c779a7b](https://github.com/omalloc/tavern/commit/c779a7b58bbb8062c6856fd2be486687300d82cd))
+- update caching middleware to handle cache bypass and improve error handling ([#56](https://github.com/omalloc/tavern/pull/56))
 
 - resolve code review findings for collapsed forwarding ([b324e5b](https://github.com/omalloc/tavern/commit/b324e5b0b381c6d96c6e14e7ab6664326a117f02))
 
@@ -124,7 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - prevent double-close in partsReader by advancing index after Close ([269cd3a](https://github.com/omalloc/tavern/commit/269cd3afdf5ea5303a71cadc7becf13c96f562eb))
 
-- clear metadata chunks during cache revalidation and add tests for revalidation logic #53 ([d745ff1](https://github.com/omalloc/tavern/commit/d745ff17564f97a964987cb45809439e0646fced))
+- clear metadata chunks during cache revalidation and add tests for revalidation logic #53 ([#54](https://github.com/omalloc/tavern/pull/54))
 
 ## [1.1.0] (https://github.com/omalloc/tavern/compare/v1.0.0...v1.1.0) (2026-04-23)
 
@@ -132,9 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - add protocol code generation and update caching logic with new protocol constants ([684e623](https://github.com/omalloc/tavern/commit/684e623bd35a5e9affad893b64b52382b4fef65f))
 
-- introduce iobuf.NopCloser for optional close operations, update dependencies ([943cead](https://github.com/omalloc/tavern/commit/943cead1c6077bbe427ec1de2611505454a3ef46))
+- introduce iobuf.NopCloser for optional close operations, update dependencies ([#50](https://github.com/omalloc/tavern/pull/50))
 
-- Implement smoothed requests per second (RPS) calculation and display in the top command, and improve plugin shutdown logic. ([016bec8](https://github.com/omalloc/tavern/commit/016bec832717f962712d5519dbc655de8e489993))
+- Implement smoothed requests per second (RPS) calculation and display in the top command, and improve plugin shutdown logic. ([#43](https://github.com/omalloc/tavern/pull/43))
 
 - enhance `TopK` output with object details and update `top` command display logic, and rename `qs` plugin API paths ([9cfc0b2](https://github.com/omalloc/tavern/commit/9cfc0b2741bd2be4124bb7b35fffd9be950d6ab7))
 
@@ -146,7 +162,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - implement request smoothing and add metrics endpoint ([f4623a8](https://github.com/omalloc/tavern/commit/f4623a89382ea23ddd79b8112bab3584cdbd6215))
 
-- implement object migration for memory and disk buckets and correct DBPath in disk migration tests. ([fe8e7ce](https://github.com/omalloc/tavern/commit/fe8e7ce42325654f3ac716d9c5fdee784b67083d))
+- implement object migration for memory and disk buckets and correct DBPath in disk migration tests. ([#40](https://github.com/omalloc/tavern/pull/40))
 
 - Add `Touch` method to storage buckets for updating object access metadata and integrate it into the caching middleware. ([4c8a3b8](https://github.com/omalloc/tavern/commit/4c8a3b8baf80d3a9e61ebd916e0bfeff4ce62193))
 
@@ -154,7 +170,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - introduce storage migration functionality with configurable promote and demote policies. ([8fc91b6](https://github.com/omalloc/tavern/commit/8fc91b602b835468ab3b2969b1e0b8b75cbf5aec))
 
-- Introduce flag constants and enable conditional caching of error responses using `FlagOn`. ([afd055d](https://github.com/omalloc/tavern/commit/afd055d14a2c63438927b6f915d5ef0138e9101e))
+- Introduce flag constants and enable conditional caching of error responses using `FlagOn`. ([#39](https://github.com/omalloc/tavern/pull/39))
 
 - replace md5 with xxhash ([36378e1](https://github.com/omalloc/tavern/commit/36378e1f7b009cb3a0c8f5d558c36d2e0b4233f9))
 
@@ -164,7 +180,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - add Grafana dashboard template.json ([915cd93](https://github.com/omalloc/tavern/commit/915cd9326b83d0e5356c3183819e7083880f2a31))
 
-- add Prometheus metrics for purge request tracking ([6434971](https://github.com/omalloc/tavern/commit/6434971cdb4ffbfe2fbdcca309f8b17883e6f2bd))
+- add Prometheus metrics for purge request tracking ([#35](https://github.com/omalloc/tavern/pull/35))
 
 
 ### Changed
@@ -176,24 +192,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- Mark "Hot migration" and "Warm/cold split" as completed in READMEs ([2fa10ef](https://github.com/omalloc/tavern/commit/2fa10ef0c40bbb82288e8890a1bce3e742682d62))
+- Mark "Hot migration" and "Warm/cold split" as completed in READMEs ([#41](https://github.com/omalloc/tavern/pull/41))
 
 
 ### Fixed
 
-- PebbleDB and noneSharedKV Close idempotent using `sync.Once`. fix hot upgrade process ([8788aca](https://github.com/omalloc/tavern/commit/8788aca58bc2d6cd98b0c8b3e14ecdafee0207fd))
+- PebbleDB and noneSharedKV Close idempotent using `sync.Once`. fix hot upgrade process ([#51](https://github.com/omalloc/tavern/pull/51))
 
 - pass correct chunk index to checkChunkSize in getContents ([7c7c5a0](https://github.com/omalloc/tavern/commit/7c7c5a0ede3cfea984eae217fd5dfad9c74b9551))
 
-- Ensure response body is always closed in async revalidation.  fix #46 ([d51c0bf](https://github.com/omalloc/tavern/commit/d51c0bfce205cb249c691ce8e814a400b0ab4cd6))
+- Ensure response body is always closed in async revalidation.  fix #46 ([#47](https://github.com/omalloc/tavern/pull/47))
 
-- close file descriptors in getContents error paths to prevent fd leaks ([392219c](https://github.com/omalloc/tavern/commit/392219c7d86f2f03ee338dd6dce75bb1f753a5f0))
+- close file descriptors in getContents error paths to prevent fd leaks ([#45](https://github.com/omalloc/tavern/pull/45))
 
-- (Breaking Change) rename `normal` storage type to `warm` ([4215c81](https://github.com/omalloc/tavern/commit/4215c819194a1269409bd05acc5662647aac162f))
+- (Breaking Change) rename `normal` storage type to `warm` ([#42](https://github.com/omalloc/tavern/pull/42))
 
 - test case config apply `migration` ([34a8e28](https://github.com/omalloc/tavern/commit/34a8e280151952ee7fbc4696f3e1ccade52fd5c3))
 
-- caching middleware's partRequest getUpstreamReader range request preparation. ([ce4d992](https://github.com/omalloc/tavern/commit/ce4d9926d41658ba11417fe0552d727bbb001316))
+- caching middleware's partRequest getUpstreamReader range request preparation. ([#38](https://github.com/omalloc/tavern/pull/38))
 
 - add iobuf testcase ([fdff4dd](https://github.com/omalloc/tavern/commit/fdff4dd6145fbf01aa88b8e2ab404e493323b872))
 
@@ -207,7 +223,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- enhance DiscardBody function to support read speed limit and update related tests ([094f707](https://github.com/omalloc/tavern/commit/094f707f62ab8bb5e565db5e55e12ceb219b4a5a))
+- enhance DiscardBody function to support read speed limit and update related tests ([#33](https://github.com/omalloc/tavern/pull/33))
 
 - save purge dir task to sharedkv and add design doc ([658aecf](https://github.com/omalloc/tavern/commit/658aecf846e0a2b03a6e9eef4d29b98371e5a91c))
 
@@ -217,9 +233,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - add Clone method for RequestMetric and NewContext function for context management ([f1f1d71](https://github.com/omalloc/tavern/commit/f1f1d71731f2a4f0bb884e8a6b93eb52ce448210))
 
-- Implement fuzzy refresh middleware for caching (#31) ([eea2ff6](https://github.com/omalloc/tavern/commit/eea2ff62f113ab6fd4207f6fa3a963c56d1af84d))
+- Implement fuzzy refresh middleware for caching (#31) ([#31](https://github.com/omalloc/tavern/pull/31))
 
-- implement Hijack method in ResponseRecorder and enhance error handling for chunked responses ([e8d3907](https://github.com/omalloc/tavern/commit/e8d39071f28e5e3a68691fdb44d6183e8d4514c8))
+- implement Hijack method in ResponseRecorder and enhance error handling for chunked responses ([#32](https://github.com/omalloc/tavern/pull/32))
 
 - update mock server to use rate limiting ([fbee3ce](https://github.com/omalloc/tavern/commit/fbee3cec3367737a79c8b5b6f1a51605aafbadc6))
 
@@ -253,7 +269,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - logger configuration with rotation settings and add runtime version http endpoint ([a7389de](https://github.com/omalloc/tavern/commit/a7389de5a69107e8dbde599e3af4b0c2b4c6ffc2))
 
-- add async SavepartReader ([f4d248f](https://github.com/omalloc/tavern/commit/f4d248f76194561632449ef57b27fdcac87d5253))
+- add async SavepartReader ([#17](https://github.com/omalloc/tavern/pull/17))
 
 - add LocalApiAllowHosts and fill range settings to server configuration ([db30de2](https://github.com/omalloc/tavern/commit/db30de2f7f009864aa5acb6d4e8b78eaaeec13f3))
 
@@ -322,7 +338,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- improve caching metrics CacheStatus in accesslog ([edae4d2](https://github.com/omalloc/tavern/commit/edae4d2a2b630d555fbb4a9f3bbc2eaeab0ed177))
+- improve caching metrics CacheStatus in accesslog ([#19](https://github.com/omalloc/tavern/pull/19))
 
 - simplify DiscardWithHash by delegating to discard method ([0dcdeae](https://github.com/omalloc/tavern/commit/0dcdeaee38e87912214e8c33ddeb74a773e58c25))
 
@@ -346,11 +362,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - cast totalSize to uint64 in ContentRange test for type consistency ([5b99300](https://github.com/omalloc/tavern/commit/5b993006d88f97901647f8320e31c1c1e9cd98aa))
 
-- closer conn check if the request is chunked and ensure that read are not at EOF, drop index metadata. ([ae9c202](https://github.com/omalloc/tavern/commit/ae9c2024b4574a4b9a78cbe8b43824b3285eaa72))
+- closer conn check if the request is chunked and ensure that read are not at EOF, drop index metadata. ([#30](https://github.com/omalloc/tavern/pull/30))
 
 - use request context in workerRequest cloning ([b91bc02](https://github.com/omalloc/tavern/commit/b91bc02c2848c3cf43f6ec5ced2a2c064e478aa4))
 
-- reorder import statements and uncomment sleep duration in Do method ([4387e5d](https://github.com/omalloc/tavern/commit/4387e5db40a594c94b9822f59cc55422d8054d7e))
+- reorder import statements and uncomment sleep duration in Do method ([#28](https://github.com/omalloc/tavern/pull/28))
 
 - int type, and test flag count=1 ([7018736](https://github.com/omalloc/tavern/commit/701873660b300063a68049066df47087a6fdbc56))
 
@@ -364,15 +380,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - disk_test fix ([a699574](https://github.com/omalloc/tavern/commit/a699574d024f14aa7a3e23b85afbe995203c9dbc))
 
-- address code review comments - fix errors, nil checks, and goroutine leak ([55e934c](https://github.com/omalloc/tavern/commit/55e934c6029f64beaf5cb0c667e6b3419362ad0e))
+- address code review comments - fix errors, nil checks, and goroutine leak ([#22](https://github.com/omalloc/tavern/pull/22))
 
 - handle EOF error in io.Copy during response processing #21 ([8e16950](https://github.com/omalloc/tavern/commit/8e16950e54fc3bad453ff38aef8d1992f66fff1b))
 
-- remove accept-encoding header when proxy request  Fix #15 ([f41b6d5](https://github.com/omalloc/tavern/commit/f41b6d5ee27f49f0f98094e4dcd75f81c12ef2fe))
+- remove accept-encoding header when proxy request  Fix #15 ([#16](https://github.com/omalloc/tavern/pull/16))
 
 - preserve request copy headers to proxy request #11 ([e26fb10](https://github.com/omalloc/tavern/commit/e26fb103e0c5521d89513586059a6e04090e5678))
 
-- handle nil response in duplicate request handling logic #6 ([47a87ef](https://github.com/omalloc/tavern/commit/47a87ef884a3067f6996d11eecd1bde52c198a80))
+- handle nil response in duplicate request handling logic #6 ([#9](https://github.com/omalloc/tavern/pull/9))
 
 - remove caching obj pool. ([d9aa660](https://github.com/omalloc/tavern/commit/d9aa660a17e4f0554af231171cf085b629c0b91f))
 
@@ -386,6 +402,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - listen serve addr ([73da3ed](https://github.com/omalloc/tavern/commit/73da3ed631d68d4282290898705b604445d423b2))
 
+[1.4.1]: https://github.com/omalloc/tavern/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/omalloc/tavern/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/omalloc/tavern/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/omalloc/tavern/compare/v1.1.1...v1.2.0
