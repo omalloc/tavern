@@ -9,10 +9,10 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kelindar/bitmap"
-	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/omalloc/tavern/api/defined/v1/event"
 	configv1 "github.com/omalloc/tavern/api/defined/v1/middleware"
@@ -162,7 +162,12 @@ func Middleware(c *configv1.Middleware) (middleware.Middleware, func(), error) {
 
 			// cache HIT
 			if caching.hit {
-				return caching.respondFromCache(req)
+				resp, err = caching.respondFromCache(req)
+				if !errors.Is(err, errIncompleteReplica) {
+					return resp, err
+				}
+				caching.hit = false
+				caching.cacheStatus = storage.CachePartMiss
 			}
 
 			// full MISS — use object-level collapsed forwarding so that
@@ -421,6 +426,7 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 		return nil, err
 	}
 
+	hadBody := c.md != nil && !c.md.IsVary() && c.md.Chunks.Count() > 0
 	unknownRangeSize := partial && respRange.ObjSize == 0
 	c.noContentLen = err != nil || unknownRangeSize
 	if !c.noContentLen && (statusOK || partial) {
@@ -475,12 +481,18 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 			flushBuffer, cleanup := c.flushbufferSlice(respRange)
 
 			// save body stream to bucket(disk).
-			resp.Body = iobuf.SavepartAsyncReader(resp.Body, c.md.BlockSize, uint(respRange.Start), flushBuffer, c.flushFailed, cleanup, 8)
+			resp.Body = iobuf.SavepartAsyncReaderWithWait(resp.Body, c.md.BlockSize, uint(respRange.Start), flushBuffer, c.flushFailed, cleanup, 8, cacheFillBlock.WithLabelValues(c.bucket.ID()).Observe)
 		}
 
 	}
 
+	revalidating := c.revalidate
 	resp, err = c.processor.PostRequest(c, proxyReq, resp)
+	if revalidating && notModified && errors.Is(err, errIncompleteReplica) {
+		// A 304 cannot repair a lost replica. Retry without conditional headers.
+		c.cacheStatus = storage.CacheMiss
+		return c.doProxy(req, false)
+	}
 	if err != nil {
 		return resp, err
 	}
@@ -492,6 +504,14 @@ func (c *Caching) doProxy(req *http.Request, subRequest bool) (*http.Response, e
 
 	// update indexdb headers
 	if c.fileChanged || !subRequest {
+		if _, staged := c.bucket.(storage.StagedFill); staged && (statusOK || partial) {
+			// A new representation must never inherit validators or a chunk bitmap.
+			c.md.Chunks.Clear()
+			c.md.Headers = make(http.Header)
+			if !c.cacheable && hadBody {
+				_ = c.bucket.Discard(c.ctx, c.id)
+			}
+		}
 		xhttp.CopyHeader(c.md.Headers, resp.Header)
 	}
 
@@ -519,7 +539,9 @@ func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuc
 	}()
 
 	// Merge before the completion check and serialize index writes from sibling fills.
-	updateChunks := func(store bool) {
+	staged, isStaged := c.bucket.(storage.StagedFill)
+	async := c.opt.AsyncFlushChunk || isStaged
+	updateChunks := func(store bool) error {
 		if f := c.fills; f != nil && f.id == c.id && !c.fileChanged {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -529,93 +551,96 @@ func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuc
 			f.chunks = c.md.Chunks.Clone(&f.chunks)
 		}
 		if store {
-			_ = c.bucket.Store(c.req.Context(), c.md)
+			return c.bucket.Store(c.req.Context(), c.md)
 		}
+		return nil
 	}
 
-	writerBuffer := func(buf []byte, index uint32, current uint64, eof bool) error {
-		if !c.cacheable {
+	failed := false
+	writerBuffer := func(buf []byte, index uint32, current uint64, eof bool) (err error) {
+		if !c.cacheable || failed {
 			return nil
 		}
-
-		f, wpath, err := c.bucket.WriteChunkFile(c.req.Context(), c.id, index)
-		if errors.Is(err, os.ErrClosed) {
-			return nil
-		}
-		if err != nil {
-			cacheChunkWriteTotal.With(prometheus.Labels{"result": "failed", "store_type": c.bucket.StoreType()}).Inc()
-			return err
-		}
-		defer func() {
-			if err := f.Close(); err != nil {
-				_ = err
-			}
-
-			// push verifier
-			if eof && endPart == uint32(c.md.Chunks.Count()) {
-				c.log.Debug("file all chunk complete")
-
-				// trigger file crc check
-				// has InMemory store type skip crc check
-				if c.bucket.Type() == storage.TypeInMemory {
-					return
-				}
-
-				c.opt.publish(context.Background(), &cacheCompleted{
-					ratio:         0, // 0 = use verifier plugin ratio, 0 > = percent sampling, -1 = disable
-					storeUrl:      c.id.Key(),
-					storeKey:      c.id.HashStr(),
-					storePath:     filepath.Dir(wpath),
-					lastModified:  c.md.Headers.Get("Last-Modified"),
-					contentLength: int64(c.md.Size),
-					chunkCount:    c.md.Chunks.Count(),
-					chunkSize:     c.md.BlockSize,
-				})
-			}
-		}()
-
 		if chunked {
 			c.md.Size = current
 			c.md.Headers.Set("Content-Length", fmt.Sprintf("%d", current))
 		} else if uint64(len(buf)) != c.md.BlockSize && current != respRange.ObjSize {
-			c.log.Debugf("writeBuffer chunk[%d] is not complete, want end chunk [%d] ", index+1, endPart)
 			return nil
 		}
-
-		c.log.Debugf("flushBuffer wpath=%s isChunked=%t fileChunk=%d/%d", wpath, chunked, index+1, endPart)
-
-		if nn, err1 := f.Write(buf); err1 != nil || nn != len(buf) {
-			if errors.Is(err1, os.ErrClosed) {
-				return nil
+		defer func() {
+			if err == nil {
+				return
 			}
-			cacheChunkWriteTotal.With(prometheus.Labels{"result": "failed", "store_type": c.bucket.StoreType()}).Inc()
-			return fmt.Errorf("writeBuffer wpath[%s] chunk[%d] failed nn[%d] want[%d] err %v", wpath, index+1, nn, len(buf), err1)
+			if errors.Is(err, os.ErrClosed) && !isStaged {
+				err = nil
+				return
+			}
+			cacheChunkWriteTotal.WithLabelValues("failed", c.bucket.StoreType()).Inc()
+			if isStaged {
+				// A local cache failure must not truncate the upstream response.
+				failed = true
+				c.flushFailed(err)
+				err = nil
+			}
+		}()
+		f, wpath, err := c.bucket.WriteChunkFile(c.req.Context(), c.id, index)
+		if err != nil {
+			return err
 		}
-
-		// save slice chunk
+		n, writeErr := f.Write(buf)
+		if n != len(buf) && writeErr == nil {
+			writeErr = io.ErrShortWrite
+		}
+		if err = errors.Join(writeErr, f.Close()); err != nil {
+			return err
+		}
 		c.md.Chunks.Set(index)
-
-		if !c.opt.AsyncFlushChunk || eof {
-			updateChunks(!c.opt.AsyncFlushChunk)
+		if !async || eof {
+			if err = updateChunks(!async); err != nil {
+				return err
+			}
 		}
+		// push verifier
+		if eof && endPart == uint32(c.md.Chunks.Count()) && c.bucket.Type() != storage.TypeInMemory {
+			c.log.Debug("file all chunk complete")
 
-		cacheChunkWriteTotal.With(prometheus.Labels{"result": "success", "store_type": c.bucket.StoreType()}).Inc()
+			key := c.id.HashStr()
+			if isStaged {
+				key, _, _ = strings.Cut(filepath.Base(wpath), "-")
+			}
+			c.opt.publish(context.Background(), &cacheCompleted{
+				ratio:         0, // 0 = use verifier plugin ratio, 0 > = percent sampling, -1 = disable
+				storeUrl:      c.id.Key(),
+				storeKey:      key,
+				storePath:     filepath.Dir(wpath),
+				lastModified:  c.md.Headers.Get("Last-Modified"),
+				contentLength: int64(c.md.Size),
+				chunkCount:    c.md.Chunks.Count(),
+				chunkSize:     c.md.BlockSize,
+			})
+		}
+		cacheChunkWriteTotal.WithLabelValues("success", c.bucket.StoreType()).Inc()
 		return nil
 	}
 
 	writerCloser := func(eof bool) {
-		if !c.cacheable {
+		if !c.cacheable || failed {
 			return
 		}
 
+		if isStaged && !eof {
+			staged.AbortFill()
+			return
+		}
 		if !eof && chunked {
 			_ = c.bucket.DiscardWithMessage(c.req.Context(), c.id, "incomplete chunked file discard")
 			return
 		}
 
-		if c.opt.AsyncFlushChunk {
-			// store chunk with last eof event.
-			updateChunks(true)
+		if async {
+			if err := updateChunks(true); err != nil {
+				c.flushFailed(err)
+			}
 		}
 
 	}
@@ -627,5 +652,9 @@ func (c *Caching) flushbufferSlice(respRange xhttp.ContentRange) (iobuf.EventSuc
 func (c *Caching) flushFailed(err error) {
 	c.log.Errorf("flush body to disk failed: %v", err)
 	cacheFlushFailedTotal.WithLabelValues(c.bucket.StoreType()).Inc()
+	if staged, ok := c.bucket.(storage.StagedFill); ok {
+		staged.AbortFill()
+		return
+	}
 	_ = c.bucket.DiscardWithMetadata(c.req.Context(), c.md)
 }

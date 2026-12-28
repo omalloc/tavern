@@ -37,7 +37,9 @@ docs/
 ├── tavern/                              # 🗄️ Tavern 核心 (Go)
 │   ├── 01-project.md                    #    项目文档: 概述、技术栈、快速开始、目录结构
 │   ├── 02-features.md                   #    功能文档: 缓存能力、存储特性、运维治理
-│   └── 03-architecture.md               #    架构文档: 请求生命周期、中间件、代理层、插件
+│   ├── 03-architecture.md               #    架构文档: 请求生命周期、中间件、代理层、插件
+│   ├── storage-writeback-design.md      #    NVMe 首写与 HDD 异步回写设计
+│   └── upstream-design.md               #    上游路由与故障转移设计
 │
 └── gateway/                             # 🚪 Gateway 配套 (OpenResty)
     ├── 01-project.md                    #    项目文档: 概述、技术栈、快速开始、目录结构
@@ -61,6 +63,7 @@ docs/
 | 中间件链是怎么工作的？ | [Tavern 架构文档 - 中间件链](./tavern/03-architecture.md#3-中间件链--middleware-chain) |
 | 缓存怎么存取？ | [Tavern 架构文档 - 缓存中间件](./tavern/03-architecture.md#4-缓存中间件深度分析--caching-middleware-deep-dive) |
 | 存储层架构是什么？ | [Tavern 架构文档 - 存储层](./tavern/03-architecture.md#5-存储层架构--storage-layer-architecture) |
+| 2 块 NVMe 和 6 块 HDD 如何分层？ | [NVMe 首写与 HDD 异步回写设计与试验配置](./tavern/storage-writeback-design.md) |
 | 如何压测缓存命中率、QPS 和回源流量？ | [Tavern 命中率与 QPS 压测设计](./tavern-bench-design.md) |
 | PURGE 怎么实现？ | [PURGE 设计文档](./purge.md) + [Tavern 架构 - PURGE](./tavern/03-architecture.md#55-purge-流程详解--purge-flow-detail) |
 | Gateway 怎么配置？ | [Gateway 项目文档 - 快速开始](./gateway/01-project.md#3-快速开始--quick-start) |
@@ -89,6 +92,7 @@ docs/
 |:---|:---|
 | [PURGE 设计 / PURGE Design](./purge.md) | PURGE 缓存清除的完整设计、配置和流程 |
 | [Upstream 模块设计 / Upstream Design](./tavern/upstream-design.md) | 回 Gateway、父缓存与源站的路由、故障转移和请求合并提案 |
+| [混合磁盘缓存设计 / Storage Write-Back Design](./tavern/storage-writeback-design.md) | SSD 首写、缓存准入、HDD 回写、热点回填与双副本失效 |
 | [CDN 缓存分析 / CDN Cache Analysis](./cdn-cache-analysis.md) | Tavern vs Squid vs ATS 对比分析 |
 | [Tavern 压测设计 / Tavern Benchmark Design](./tavern-bench-design.md) | 流量模型、命中率与回源统计、可持续 QPS 测量和回归场景 |
 | [系统设计规格 / System Design Spec](./superpowers/specs/2026-06-09-tavern-cdn-documentation-design.md) | 本文档集的设计规格 |

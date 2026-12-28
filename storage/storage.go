@@ -44,6 +44,9 @@ func New(config *conf.Storage, logger log.Logger) (storage.Storage, error) {
 		return NewMigrator(config, logger)
 	}
 
+	if err := validateMigration(config.Migration); err != nil {
+		return nil, err
+	}
 	nopBucket, _ := empty.New(&storage.BucketConfig{}, sharedkv.NewEmpty())
 	n := &nativeStorage{
 		log: log.NewHelper(logger),

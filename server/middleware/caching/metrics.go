@@ -6,6 +6,12 @@ import (
 )
 
 var (
+	cacheFillBlock = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: pkgmetrics.Namespace, Name: "cache_fill_block_seconds",
+		Help:    "Time spent waiting for a full foreground chunk write queue.",
+		Buckets: prometheus.ExponentialBuckets(.0001, 2, 16),
+	}, []string{"bucket"})
+
 	// cacheRequestTotal tracks cache request outcomes by cache status and store type.
 	// Labels: cache_status (HIT/MISS/PART_HIT/PART_MISS/BYPASS/REVALIDATE_HIT/REVALIDATE_MISS/HOT_HIT),
 	//          store_type (disk/memory/hot/warm)
@@ -48,6 +54,7 @@ var (
 
 func init() {
 	prometheus.MustRegister(
+		cacheFillBlock,
 		cacheRequestTotal,
 		cacheExpiredDiscardsTotal,
 		cacheChunkWriteTotal,

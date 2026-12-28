@@ -109,6 +109,7 @@ func (pc *ProcessorChain) preCacheProcessor(proxyClient proxy.Proxy, store stora
 		return caching, fmt.Errorf("failed select bucket for objectID: %s", objectID)
 	}
 	caching.bucket = bucket
+	caching.observer, _ = store.(storage.AccessObserver)
 
 	// lookup cache with cache-key
 	md, err := bucket.Lookup(req.Context(), objectID)
@@ -163,6 +164,13 @@ func (pc *ProcessorChain) postCacheProcessor(caching *Caching, req *http.Request
 
 	// incr index ref count.
 	caching.bucket.Touch(caching.ctx, caching.id)
+	if caching.observer != nil && req.Method == http.MethodGet && !caching.prefetch &&
+		resp != nil && resp.Body != nil && resp.StatusCode == http.StatusOK &&
+		(caching.hit || caching.cacheable) {
+		if done := caching.observer.OnAccess(caching.bucket, caching.id); done != nil {
+			resp.Body = &observedBody{ReadCloser: resp.Body, length: resp.ContentLength, done: done}
+		}
+	}
 
 	return resp, nil
 }
@@ -192,4 +200,43 @@ func (pc *ProcessorChain) fill() *ProcessorChain {
 		return p == nil
 	})
 	return pc
+}
+
+// The async writer commits on Close. Count a fill only after that boundary.
+type observedBody struct {
+	io.ReadCloser
+	length, n   int64
+	eof, failed bool
+	done        func()
+}
+
+func (b *observedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	if err != nil {
+		b.eof = err == io.EOF
+		b.failed = err != io.EOF
+	}
+	return n, err
+}
+
+func (b *observedBody) WriteTo(w io.Writer) (int64, error) {
+	n, err := io.Copy(w, b.ReadCloser)
+	b.n += n
+	b.eof = err == nil
+	b.failed = err != nil
+	return n, err
+}
+
+func (b *observedBody) Close() error {
+	if b.done == nil {
+		return nil
+	}
+	done := b.done
+	b.done = nil
+	err := b.ReadCloser.Close()
+	if err == nil && !b.failed && (b.n == b.length || b.length < 0 && b.eof) {
+		done()
+	}
+	return err
 }

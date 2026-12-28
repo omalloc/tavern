@@ -118,15 +118,32 @@ type (
 		Cooldown       *time.Duration `json:"cooldown" yaml:"cooldown"`               // 降温后暂停升温的时长，默认取 window，0 表示关闭
 		MaxConcurrency int            `json:"max_concurrency" yaml:"max_concurrency"` // 全局自动升温并发上限
 	}
+	Admission struct {
+		Mode            string        `json:"mode" yaml:"mode"`
+		MinHits         int           `json:"min_hits" yaml:"min_hits"`
+		Window          time.Duration `json:"window" yaml:"window"`
+		MinRemainingTTL time.Duration `json:"min_remaining_ttl" yaml:"min_remaining_ttl"`
+	}
 	Demote struct {
-		MinHits   int           `json:"min_hits" yaml:"min_hits"`   // 时间窗口内命中 <= N
-		Window    time.Duration `json:"window" yaml:"window"`       // 时间窗口 10m
-		Occupancy float64       `json:"occupancy" yaml:"occupancy"` // 热盘存储占用率 >= N%
+		PerDiskBytesPerSecond int           `json:"per_disk_bytes_per_second" yaml:"per_disk_bytes_per_second"`
+		MinHits               int           `json:"min_hits" yaml:"min_hits"`   // 时间窗口内命中 <= N
+		Window                time.Duration `json:"window" yaml:"window"`       // 时间窗口 10m
+		Occupancy             float64       `json:"occupancy" yaml:"occupancy"` // 热盘存储占用率 >= N%
+	}
+	WriteBack struct {
+		MaxConcurrency        int    `json:"max_concurrency" yaml:"max_concurrency"`
+		MaxBytesPerSecond     int    `json:"max_bytes_per_second" yaml:"max_bytes_per_second"`
+		PerDiskBytesPerSecond int    `json:"per_disk_bytes_per_second" yaml:"per_disk_bytes_per_second"`
+		PerDiskQueueItems     int    `json:"per_disk_queue_items" yaml:"per_disk_queue_items"`
+		PerDiskQueueBytes     uint64 `json:"per_disk_queue_bytes" yaml:"per_disk_queue_bytes"`
 	}
 	Migration struct {
-		Enabled bool    `json:"enabled" yaml:"enabled"`
-		Promote Promote `json:"promote" yaml:"promote"` // 升温
-		Demote  Demote  `json:"demote" yaml:"demote"`   // 降温
+		WriteBack WriteBack `json:"writeback" yaml:"writeback"`
+		Mode      string    `json:"mode" yaml:"mode"`
+		Admission Admission `json:"admission" yaml:"admission"`
+		Enabled   bool      `json:"enabled" yaml:"enabled"`
+		Promote   Promote   `json:"promote" yaml:"promote"` // 升温
+		Demote    Demote    `json:"demote" yaml:"demote"`   // 降温
 	}
 )
 

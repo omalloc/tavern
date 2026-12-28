@@ -63,6 +63,22 @@ type Storage interface {
 	PURGE(storeUrl string, typ PurgeControl) error
 }
 
+// StagedFill keeps a new physical generation private until Store commits.
+type StagedFill interface {
+	ForkFill() Bucket
+	AbortFill()
+}
+
+// AccessObserver optionally tracks completed foreground requests for admission.
+type AccessObserver interface {
+	OnAccess(b Bucket, id *object.ID) func()
+}
+
+// DemotionPolicy lets the storage controller filter eviction candidates.
+type DemotionPolicy interface {
+	AllowDemotion(*object.Metadata, Bucket) bool
+}
+
 type Migration interface {
 	// Demote demotes the object from the source bucket to the destination bucket.
 	Demote(ctx context.Context, id *object.ID, src Bucket) error

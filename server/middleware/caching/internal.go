@@ -46,6 +46,7 @@ type Caching struct {
 	md           *object.Metadata
 	rootmd       *object.Metadata
 	bucket       storage.Bucket
+	observer     storage.AccessObserver
 	proxyClient  proxy.Proxy
 	chunkFlight  *ChunkFlightGroup
 	fills        *rangeFills
@@ -71,6 +72,9 @@ func (c *Caching) cloneForBackground() *Caching {
 	clone := *c
 	clone.req = c.req.Clone(c.req.Context())
 	clone.md = c.md.Clone()
+	if staged, ok := c.bucket.(storage.StagedFill); ok {
+		clone.bucket = staged.ForkFill()
+	}
 	if c.rootmd != nil {
 		clone.rootmd = c.rootmd.Clone()
 	}
@@ -181,6 +185,8 @@ func buildNoBodyRespond(c *Caching, hasRangeRequest bool, start, end int64) *htt
 	return resp
 }
 
+var errIncompleteReplica = errors.New("writeback: requested range is not fully cached")
+
 // getContents retrieves content based on the requested chunks, starting from the specified position.
 // It returns an io.ReadCloser for the content, the number of chunks processed, and an error if any.
 func getContents(c *Caching, reqChunks []uint32, from uint32) (io.ReadCloser, int, error) {
@@ -192,6 +198,10 @@ func getContents(c *Caching, reqChunks []uint32, from uint32) (io.ReadCloser, in
 
 	// find the first existing chunk
 	f, err1 := getSliceChunkFile(c, idx)
+	if _, staged := c.bucket.(storage.StagedFill); staged && (err1 != nil || f == nil) {
+		// Fetch the requested interval in one response before sending any bytes.
+		return nil, 0, errIncompleteReplica
+	}
 	if err1 != nil {
 		return nil, 0, err1
 	}
