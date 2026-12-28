@@ -9,9 +9,10 @@ type (
 		Window   time.Duration `json:"window" yaml:"window"`     // 时间窗口 1m
 	}
 	DemoteConfig struct {
-		MinHits   int           `json:"min_hits" yaml:"min_hits"`   // 时间窗口内命中 <= N
-		Window    time.Duration `json:"window" yaml:"window"`       // 时间窗口 1m
-		Occupancy float64       `json:"occupancy" yaml:"occupancy"` // 热盘存储占用率 >= N%
+		PerDiskBytesPerSecond int           `json:"per_disk_bytes_per_second" yaml:"per_disk_bytes_per_second"`
+		MinHits               int           `json:"min_hits" yaml:"min_hits"`   // 时间窗口内命中 <= N
+		Window                time.Duration `json:"window" yaml:"window"`       // 时间窗口 1m
+		Occupancy             float64       `json:"occupancy" yaml:"occupancy"` // 热盘存储占用率 >= N%
 	}
 	MigrationConfig struct {
 		Enabled bool          `json:"enabled" yaml:"enabled"`

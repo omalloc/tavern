@@ -14,6 +14,7 @@ import (
 	"github.com/omalloc/tavern/api/defined/v1/storage/object"
 	"github.com/omalloc/tavern/conf"
 	"github.com/omalloc/tavern/contrib/log"
+	"github.com/omalloc/tavern/storage/bucket/disk"
 	"github.com/omalloc/tavern/storage/bucket/empty"
 	"github.com/omalloc/tavern/storage/selector"
 	"github.com/omalloc/tavern/storage/sharedkv"
@@ -22,6 +23,9 @@ import (
 var _ storage.Migrator = (*migratorStorage)(nil)
 var _ storage.PromotionPolicy = (*migratorStorage)(nil)
 
+var _ storage.AccessObserver = (*migratorStorage)(nil)
+var _ storage.DemotionPolicy = (*migratorStorage)(nil)
+
 const defaultPromotionConcurrency = 4
 
 type migratorStorage struct {
@@ -29,6 +33,8 @@ type migratorStorage struct {
 	mu             sync.Mutex
 	log            *log.Helper
 	promotionSlots chan struct{}
+	admission      conf.Admission
+	accesses       *accessWindow
 
 	warmSelector storage.Selector // warm selector
 	hotSelector  storage.Selector // hot selector
@@ -42,6 +48,23 @@ type migratorStorage struct {
 }
 
 func NewMigrator(config *conf.Storage, logger log.Logger) (storage.Migrator, error) {
+	if config.Migration == nil {
+		return nil, fmt.Errorf("missing migration configuration")
+	}
+	if err := validateMigration(config.Migration); err != nil {
+		return nil, err
+	}
+	if config.Migration.Mode == "writeback" {
+		return newWriteback(config, logger)
+	}
+	m, err := newLayers(config, logger)
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func newLayers(config *conf.Storage, logger log.Logger) (*migratorStorage, error) {
 	nopBucket, _ := empty.New(&storage.BucketConfig{}, sharedkv.NewEmpty())
 
 	m := &migratorStorage{
@@ -58,7 +81,12 @@ func NewMigrator(config *conf.Storage, logger log.Logger) (storage.Migrator, err
 		coldBucket:   make([]storage.Bucket, 0, len(config.Buckets)),
 	}
 
+	m.admission = config.Migration.Admission
+	if m.admission.Mode != "" {
+		m.accesses = newAccessWindow(m.admission.Window)
+	}
 	if err := m.reinit(config); err != nil {
+		_ = m.Close()
 		return nil, err
 	}
 
@@ -103,14 +131,19 @@ func (m *migratorStorage) reinit(config *conf.Storage) error {
 				Window:   config.Migration.Promote.Window,
 			},
 			Demote: storage.DemoteConfig{
-				MinHits: config.Migration.Demote.MinHits,
-				Window:  config.Migration.Demote.Window,
+				PerDiskBytesPerSecond: config.Migration.Demote.PerDiskBytesPerSecond,
+				MinHits:               config.Migration.Demote.MinHits,
+				Window:                config.Migration.Demote.Window,
 			},
 		},
 	}
 
+	open := NewBucket
+	if config.Migration.Mode == "writeback" {
+		open = disk.OpenReplica
+	}
 	for _, c := range config.Buckets {
-		bucket, err := NewBucket(mergeConfig(globalConfig, c), m.sharedkv)
+		bucket, err := open(mergeConfig(globalConfig, c), m.sharedkv)
 		if err != nil {
 			return err
 		}

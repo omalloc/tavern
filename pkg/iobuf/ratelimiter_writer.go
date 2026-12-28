@@ -37,23 +37,46 @@ func (rw *RateLimitedWriter) Write(p []byte) (int, error) {
 // Unlike RateLimitedWriter which wraps a single writer, this function can be used
 // with any io.Reader/io.Writer pair and a shared limiter.
 func CopyWithRateLimit(dst io.Writer, src io.Reader, limiter *rate.Limiter) error {
-	buf := make([]byte, 32*1024)
+	_, err := CopyLimited(context.Background(), dst, src, limiter)
+	return err
+}
 
+// CopyLimited charges every transfer to the shared destination budget.
+// Wait before writing and never request more tokens than the smallest burst.
+func CopyLimited(ctx context.Context, dst io.Writer, src io.Reader, limits ...*rate.Limiter) (int64, error) {
+	size := 32 << 10
+	for _, l := range limits {
+		if l.Limit() != rate.Inf {
+			size = min(size, max(1, l.Burst()))
+		}
+	}
+	buf := make([]byte, size)
+	var total int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
 		n, err := src.Read(buf)
 		if n > 0 {
-			if err := limiter.WaitN(context.Background(), n); err != nil {
-				return err
+			for _, l := range limits {
+				if e := l.WaitN(ctx, n); e != nil {
+					return total, e
+				}
 			}
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return werr
+			written, e := dst.Write(buf[:n])
+			total += int64(written)
+			if e != nil {
+				return total, e
+			}
+			if written != n {
+				return total, io.ErrShortWrite
 			}
 		}
+		if err == io.EOF {
+			return total, nil
+		}
 		if err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			return err
+			return total, err
 		}
 	}
 }

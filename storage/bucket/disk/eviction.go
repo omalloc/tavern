@@ -20,6 +20,14 @@ const (
 	checkInterval = 10 * time.Second
 )
 
+func volumeSize(path string) (uint64, error) {
+	usage, err := disk.Usage(path)
+	if err != nil {
+		return 0, err
+	}
+	return usage.Total, nil
+}
+
 func diskPercent(path string) (float64, error) {
 	usage, err := disk.Usage(path)
 	if err != nil {
@@ -31,8 +39,13 @@ func diskPercent(path string) (float64, error) {
 func (d *diskBucket) track(meta *object.Metadata, demoted bool) {
 	key := meta.ID.Hash()
 	d.promMu.Lock()
-	if !d.cache.Has(key) {
-		d.cache.Set(key, storage.NewMark(meta.LastRefUnix, meta.Refs))
+	switch cache := d.cache.(type) {
+	case *segments:
+		cache.track(meta)
+	case *frequencyIndex:
+		if !cache.Has(key) {
+			cache.Set(key, storage.NewMark(meta.LastRefUnix, meta.Refs))
+		}
 	}
 	if demoted && d.cooldowns != nil {
 		d.hkPromote.Delete(meta.ID.Bytes())
@@ -65,6 +78,9 @@ func (d *diskBucket) checkObjectLimit() {
 }
 
 func (d *diskBucket) overLimit() bool {
+	if s, ok := d.cache.(*segments); ok && s.overLimit() {
+		return true
+	}
 	return d.opt.MaxObjectLimit > 0 && d.cache.Len() > d.opt.MaxObjectLimit
 }
 
@@ -77,6 +93,7 @@ func (d *diskBucket) startEviction(usage func(string) (float64, error)) {
 			return false
 		}
 		reclaim = used >= highWater || (reclaim && used > lowWater)
+		d.reclaiming.Store(reclaim)
 		pause := used >= criticalWater
 		if d.paused.Swap(pause) != pause {
 			log.Warnf("disk %s usage %.2f%%, writes paused=%t", d.path, used, pause)
@@ -140,7 +157,10 @@ func (d *diskBucket) evictBatch(pressure bool) error {
 }
 
 func (d *diskBucket) evictOne(key object.IDHash, pressure bool) error {
-	ctx := context.Background()
+	ctx := d.evictionCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	md, err := d.indexdb.Get(ctx, key[:])
 	if errors.Is(err, storage.ErrKeyNotFound) {
 		d.untrack(key)
@@ -151,13 +171,24 @@ func (d *diskBucket) evictOne(key object.IDHash, pressure bool) error {
 	}
 	d.promMu.Lock()
 	migration := d.migration
+	evictReplica := d.evictReplica
 	d.promMu.Unlock()
+	if evictReplica != nil {
+		if err := evictReplica(d, md.ID); err != nil {
+			return err
+		}
+	}
+	if policy, ok := migration.(storage.DemotionPolicy); ok && !policy.AllowDemotion(md, d) {
+		migration = nil
+	}
 	if migration != nil && (d.storeType == storage.TypeWarm || d.storeType == storage.TypeHot) {
 		if err := migration.Demote(ctx, md.ID, d); err == nil {
 			d.untrack(key)
 			cacheMigrationTotal.WithLabelValues(d.ID(), "demote").Inc()
 			bucket.Evictions.WithLabelValues(d.ID(), "demote").Inc()
 			return nil
+		} else if ctx.Err() != nil {
+			return ctx.Err()
 		} else {
 			log.Warnf("demote %s: %v", md.ID.Key(), err)
 		}
@@ -171,4 +202,22 @@ func (d *diskBucket) evictOne(key object.IDHash, pressure bool) error {
 	}
 	bucket.Evictions.WithLabelValues(d.ID(), reason).Inc()
 	return nil
+}
+
+// SetReplicaEviction coordinates physical eviction with the writeback catalog.
+func SetReplicaEviction(b storage.Bucket, evict func(storage.Bucket, *object.ID) error) error {
+	d, ok := b.(*diskBucket)
+	if !ok || evict == nil {
+		return errors.New("replica eviction requires a native bucket and a callback")
+	}
+	d.promMu.Lock()
+	d.evictReplica = evict
+	d.promMu.Unlock()
+	d.startEviction(diskPercent)
+	return nil
+}
+
+func AcceptReplica(b storage.Bucket) bool {
+	d, ok := b.(*diskBucket)
+	return ok && !d.reclaiming.Load() && !d.paused.Load()
 }

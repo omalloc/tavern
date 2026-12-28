@@ -19,6 +19,7 @@ import (
 
 	"github.com/paulbellamy/ratecounter"
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/time/rate"
 
 	"github.com/omalloc/tavern/api/defined/v1/storage"
 	"github.com/omalloc/tavern/api/defined/v1/storage/object"
@@ -51,6 +52,9 @@ type diskBucket struct {
 	sharedkv         storage.SharedKV
 	indexdb          storage.IndexDB
 	migration        storage.Migration
+	demoteLimit      *rate.Limiter
+	evictionCtx      context.Context
+	stopEviction     context.CancelFunc
 	hkPromote        *heavykeeper.HeavyKeeper
 	lastPromoteReset time.Time
 	promMu           sync.Mutex
@@ -58,15 +62,26 @@ type diskBucket struct {
 	cooldowns        *lru.Cache[object.IDHash, time.Time]
 	workers          sync.WaitGroup
 	writes           lifecycle.Gate
-	cache            *lru.Cache[object.IDHash, storage.Mark]
+	cache            objectIndex
 	fileFlag         int
 	fileMode         fs.FileMode
 	stop             chan struct{}
 	checkLimit       chan struct{}
 	paused           atomic.Bool
+	reclaiming       atomic.Bool
+	evictReplica     func(storage.Bucket, *object.ID) error
 }
 
 func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
+	return openBucket(opt, sharedkv, false)
+}
+
+// OpenReplica defers eviction until the catalog is available.
+func OpenReplica(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
+	return openBucket(opt, sharedkv, true)
+}
+
+func openBucket(opt *storage.BucketConfig, sharedkv storage.SharedKV, replica bool) (storage.Bucket, error) {
 	bucket := &diskBucket{
 		opt:        opt,
 		path:       opt.Path,
@@ -102,8 +117,21 @@ func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, 
 	}
 	bucket.indexdb = db
 
-	// evict
-	bucket.startEviction(diskPercent)
+	if m := opt.Migration; m != nil && m.Enabled && m.Demote.PerDiskBytesPerSecond > 0 {
+		n := m.Demote.PerDiskBytesPerSecond
+		bucket.demoteLimit = rate.NewLimiter(rate.Limit(n), min(n, 32<<10))
+	}
+	bucket.evictionCtx, bucket.stopEviction = context.WithCancel(context.Background())
+	if !replica {
+		bucket.startEviction(diskPercent)
+	} else if opt.Type == storage.TypeHot {
+		total, err := volumeSize(opt.Path)
+		if err != nil {
+			_ = bucket.Close()
+			return nil, err
+		}
+		bucket.cache = newSegments(total)
+	}
 
 	// load lru
 	bucket.loadLRU()
@@ -114,7 +142,7 @@ func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, 
 func (d *diskBucket) loadLRU() {
 
 	load := func(async bool) {
-		mdCount, chunkCount := 0, 0
+		var mdCount, chunkCount atomic.Int64
 		counter := ratecounter.NewRateCounter(1 * time.Second)
 		blockCounter := ratecounter.NewRateCounter(1 * time.Second)
 		stop := make(chan struct{}, 1)
@@ -127,10 +155,10 @@ func (d *diskBucket) loadLRU() {
 				select {
 				case <-stop:
 					tick.Stop()
-					log.Infof("bucket %s %s load metadata(%d/chunk-%d) done. per-second %d(%d)/s", d.ID(), runMode, mdCount, chunkCount, counter.Rate(), blockCounter.Rate())
+					log.Infof("bucket %s %s load metadata(%d/chunk-%d) done. per-second %d(%d)/s", d.ID(), runMode, mdCount.Load(), chunkCount.Load(), counter.Rate(), blockCounter.Rate())
 					return
 				case <-tick.C:
-					log.Infof("bucket %s %s load metadata(%d/chunk-%d). per-second %d(%d)/s", d.ID(), runMode, mdCount, chunkCount, counter.Rate(), blockCounter.Rate())
+					log.Infof("bucket %s %s load metadata(%d/chunk-%d). per-second %d(%d)/s", d.ID(), runMode, mdCount.Load(), chunkCount.Load(), counter.Rate(), blockCounter.Rate())
 				}
 			}
 		}()
@@ -138,9 +166,13 @@ func (d *diskBucket) loadLRU() {
 		// iterate all keys
 		_ = d.indexdb.Iterate(context.Background(), nil, func(key []byte, meta *object.Metadata) bool {
 			if meta != nil {
-				mdCount++
-				chunkCount += meta.Chunks.Count()
+				mdCount.Add(1)
+				chunkCount.Add(int64(meta.Chunks.Count()))
 				d.track(meta, false)
+				// Restore without evicting the entire former protected set at startup.
+				if s, ok := d.cache.(*segments); ok && s.overLimit() {
+					s.Get(meta.ID.Hash())
+				}
 
 				// store service domains
 				// TODO: add Debounce incr
@@ -361,6 +393,9 @@ func (d *diskBucket) Touch(_ context.Context, id *object.ID) {
 	defer d.promMu.Unlock()
 	key := id.Hash()
 	mark := d.cache.Get(key)
+	if _, ok := d.cache.(*segments); ok {
+		d.checkObjectLimit()
+	}
 	if mark == nil || mark.LastAccess() == 0 {
 		return
 	}
@@ -481,8 +516,9 @@ func (d *diskBucket) TopK(k int) []string {
 // A chunk must finish its rename before the next process opens the index.
 type pendingChunk struct {
 	io.WriteCloser
-	writes *lifecycle.Gate
-	once   sync.Once
+	writes  *lifecycle.Gate
+	once    sync.Once
+	tmpPath string
 }
 
 var _ io.WriteCloser = (*pendingChunk)(nil)
@@ -502,17 +538,21 @@ func (d *diskBucket) WriteChunkFile(ctx context.Context, id *object.ID, index ui
 	wpath := id.WPathSlice(d.path, index)
 	_ = os.MkdirAll(filepath.Dir(wpath), d.fileMode)
 
-	tmpPath := wpath + time.Now().Format(".tmp20060102150405")
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_RDWR, d.fileMode)
+	tmpPath := wpath + ".tmp" + rand.Text()
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, d.fileMode)
 	if err != nil {
 		d.writes.End()
 		return nil, wpath, fmt.Errorf("bucket open-file chunk[%d] failed err %w", index, err)
 	}
 
 	writer := iobuf.ChunkWriterCloser(f, func() error {
-		return os.Rename(tmpPath, wpath)
+		if err := os.Rename(tmpPath, wpath); err != nil {
+			_ = os.Remove(tmpPath)
+			return err
+		}
+		return nil
 	})
-	return &pendingChunk{WriteCloser: writer, writes: &d.writes}, wpath, nil
+	return &pendingChunk{WriteCloser: writer, writes: &d.writes, tmpPath: tmpPath}, wpath, nil
 }
 
 func (d *diskBucket) ReadChunkFile(ctx context.Context, id *object.ID, index uint32) (storage.File, string, error) {
@@ -586,7 +626,17 @@ func (d *diskBucket) Migrate(ctx context.Context, id *object.ID, dest storage.Bu
 			moveErr = err2
 			return
 		}
-		copyErr := copyMigrationChunk(wf, rf, md, x)
+		var copyErr error
+		if target, ok := dest.(*diskBucket); ok && target.demoteLimit != nil &&
+			((d.storeType == storage.TypeWarm && dest.StoreType() == storage.TypeCold) ||
+				(d.storeType == storage.TypeHot && dest.StoreType() == storage.TypeWarm)) {
+			_, copyErr = iobuf.CopyLimited(ctx, wf, rf, target.demoteLimit)
+		} else {
+			copyErr = copyMigrationChunk(wf, rf, md, x)
+		}
+		if pending, ok := wf.(*pendingChunk); ok && copyErr != nil {
+			_ = os.Remove(pending.tmpPath)
+		}
 		moveErr = errors.Join(copyErr, wf.Close())
 	})
 
@@ -656,6 +706,9 @@ func (d *diskBucket) Close() error {
 	case <-d.stop:
 	default:
 		close(d.stop)
+		if d.stopEviction != nil {
+			d.stopEviction()
+		}
 	}
 	d.migration = nil
 	d.hkPromote = nil

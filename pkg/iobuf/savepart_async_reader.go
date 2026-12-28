@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 )
 
 // writeJob carries one chunk of data to be written to disk by the background writer
@@ -34,6 +35,7 @@ type savepartAsyncReader struct {
 	buf       *bytes.Buffer
 
 	// async write
+	onWait   func(float64)
 	writeCh  chan writeJob
 	writeWg  sync.WaitGroup
 	writeErr error
@@ -157,9 +159,11 @@ func (s *savepartAsyncReader) enqueueWrite(eof bool) error {
 	select {
 	case s.writeCh <- writeJob{buf: bufCopy, bitIdx: mod, pos: s.pos, eof: eof}:
 	default:
-		// channel full, apply backpressure or drop (depending on your requirements)
-		// here we block to ensure data integrity
+		start := time.Now()
 		s.writeCh <- writeJob{buf: bufCopy, bitIdx: mod, pos: s.pos, eof: eof}
+		if s.onWait != nil {
+			s.onWait(time.Since(start).Seconds())
+		}
 	}
 
 	s.buf.Reset()
@@ -173,12 +177,19 @@ func (s *savepartAsyncReader) enqueueWrite(eof bool) error {
 // startAt is the byte offset to skip (e.g. from a Range request). writeQueueSize
 // controls channel buffer depth (defaults to 16 when <= 0).
 //
-// Used in the caching middleware's production path where disk write latency must
-// not add backpressure to the upstream body stream.
+// Used in the caching middleware's production path to buffer short disk stalls.
+// A full queue applies backpressure to the upstream reader.
 func SavepartAsyncReader(r io.ReadCloser, blockSize uint64, startAt uint,
 	flushBuffer EventSuccess, flushFailed EventError, cleanup EventClose,
 	writeQueueSize int) io.ReadCloser {
 
+	return SavepartAsyncReaderWithWait(r, blockSize, startAt, flushBuffer, flushFailed, cleanup, writeQueueSize, nil)
+}
+
+// SavepartAsyncReaderWithWait reports seconds blocked by a full write queue.
+func SavepartAsyncReaderWithWait(r io.ReadCloser, blockSize uint64, startAt uint,
+	flushBuffer EventSuccess, flushFailed EventError, cleanup EventClose,
+	writeQueueSize int, onWait func(float64)) io.ReadCloser {
 	if writeQueueSize <= 0 {
 		writeQueueSize = 16 // default buffer size
 	}
@@ -190,6 +201,7 @@ func SavepartAsyncReader(r io.ReadCloser, blockSize uint64, startAt uint,
 		pos:       uint64(startAt),
 		blockSize: blockSize,
 		onSuccess: flushBuffer,
+		onWait:    onWait,
 		onError:   flushFailed,
 		onClose:   cleanup,
 		buf:       bytes.NewBuffer(make([]byte, 0, blockSize)),

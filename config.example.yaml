@@ -93,6 +93,14 @@ storage:
   slice_size: 524288 # 512k
   migration:
     enabled: true # enable tiering bucket
+    # For NVMe hot + HDD warm with SSD-first writes, use the full example in
+    # docs/tavern/storage-writeback-design.md with separate data and index paths.
+    # Optional for the existing warm -> cold topology only:
+    # admission:
+    #   mode: shadow # count decisions only. Use enforce to filter demotions.
+    #   min_hits: 2
+    #   window: 10m
+    #   min_remaining_ttl: 10m
     promote:
       min_hits: 10 # window hits to promote
       window: 1m # 1 minute window
@@ -102,9 +110,8 @@ storage:
       max_concurrency: 4 # global automatic promotion limit, default 4
     # Native buckets demote on eviction by object count or disk usage (see below).
     demote:
-      min_hits: 1 # window hits to demote
-      window: 5m # 5 minutes window
-      occupancy: 75 # percent useage
+      per_disk_bytes_per_second: 0 # 0 = unlimited, 52428800 = 50 MiB/s per destination
+      # Legacy min_hits, window and occupancy do not control native eviction.
   diraware:
     enabled: true # 默认 true
     store_path: /cache1/.diraware

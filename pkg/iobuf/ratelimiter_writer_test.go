@@ -2,6 +2,7 @@ package iobuf
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"strings"
 	"testing"
@@ -159,8 +160,7 @@ func TestCopyWithRateLimit_Empty(t *testing.T) {
 }
 
 func TestCopyWithRateLimit_Throttling(t *testing.T) {
-	// CopyWithRateLimit uses a 32 KB internal buffer and calls WaitN for each
-	// chunk. The limiter's burst must be >= 32 KB for WaitN to succeed.
+	// CopyWithRateLimit uses at most 32 KB per reservation.
 	//
 	// rate=32 KB/s, burst=64 KB, data=128 KB:
 	//   read1: 32 KB — instant (burst 64K→32K)
@@ -215,4 +215,19 @@ type errorWriter struct {
 
 func (e *errorWriter) Write(p []byte) (n int, err error) {
 	return 0, e.err
+}
+
+func TestCopyLimited(t *testing.T) {
+	var dst bytes.Buffer
+	global, disk := rate.NewLimiter(1e6, 4), rate.NewLimiter(1e6, 1)
+	n, err := CopyLimited(t.Context(), &dst, strings.NewReader("abcde"), global, disk)
+	if n != 5 || err != nil || dst.String() != "abcde" {
+		t.Fatalf("smallest burst: copied %d bytes %q, err %v", n, dst.String(), err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	n, err = CopyLimited(ctx, &dst, strings.NewReader("more"), global, disk)
+	if n != 0 || err != context.Canceled {
+		t.Fatalf("cancelled copy: copied %d, err %v", n, err)
+	}
 }
