@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<title>Tavern 测试用例报告</title>
+<style>
+@page{size:A4;margin:0}
+:root{--ink:#142d3b;--faint:#607683;--line:#dce5e8;--green:#08745d;--lite:#edf7f4}
+*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;background:#dce3e5;color:var(--ink);font:14px/1.56 'PingFang SC','Heiti SC','Noto Sans CJK SC',sans-serif;font-variant-numeric:tabular-nums}
+.page{width:210mm;height:297mm;padding:13mm 15mm 14mm;margin:20px auto;position:relative;background:white;break-after:page;box-shadow:0 8px 26px #20324527}
+.page:last-child{break-after:auto}
+.mast,footer{display:flex;justify-content:space-between;align-items:center;font-size:11.7px;font-weight:500;color:var(--faint);letter-spacing:.4px}
+.mast{padding-bottom:14px;border-bottom:1px solid var(--line)}
+.mast div:first-child{font-size:12.8px;font-weight:650;color:var(--ink);letter-spacing:1px}
+em{display:inline-block;font:800 12px/25px Arial;color:white;margin-right:7px;background:var(--green);text-align:center;width:28px;border-radius:4px}
+.mast span{color:#83a5a2;padding:0 5px}
+h1{font-weight:660;font-size:32px;line-height:1.3;letter-spacing:.1px;margin:26px 0 9px}
+.intro{font-size:15px;line-height:1.7;color:#405965}
+h2{font-size:18px;line-height:1.5;margin:24px 0 10px;letter-spacing:.05px;font-weight:640}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);margin-top:20px;padding:16px 20px;background:#102f3e;color:white;border-radius:7px}
+.metric{padding-left:22px;border-left:1px solid #41616d}
+.metric:first-child{padding-left:0;border:none}
+.metric b{font:650 29px/1.1 'Avenir Next',Arial;display:block}
+.metric span{display:block;font-size:12px;margin-top:3px;color:#c3dee2}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:13.2px;line-height:1.35}
+th,td{padding:6.65px 10px;border-bottom:1px solid var(--line)}
+.page:first-child td{padding-top:5.5px;padding-bottom:5.5px}.page:first-child h2{margin-top:20px}.page:first-child aside{margin-top:15px}th{font-weight:550;color:#48606b;background:#eff4f6;font-size:12px}
+td:first-child,th:first-child{text-align:left}
+.matrix td:nth-child(2),.matrix th:nth-child(2){text-align:left}
+.matrix td:last-child{color:var(--green);font-weight:600}
+.percent{display:flex;align-items:center;gap:12px;justify-content:end}
+.percent span{background:#dfebe9;display:inline-block;border-radius:2px;width:98px;height:7px}
+.percent i{display:block;background:#228f77;border-radius:2px;height:100%}
+.percent b{min-width:48px;font-family:'Avenir Next';font-weight:600}
+code{font-family:Menlo,monospace;font-size:12.2px}
+aside{margin-top:18px;padding:13px 17px;border-left:3px solid #1e9478;background:var(--lite);font-size:13.4px;line-height:1.68}
+aside b{color:var(--green);display:block;margin-bottom:3px;font-size:14px}
+p{overflow-wrap:anywhere;font-size:13.6px;line-height:1.65;margin:6px 0}
+.small{color:var(--faint);font-size:12.3px;margin-top:9px}
+.box{padding:12px 15px;background:#f2f6f7;border-radius:6px}
+.dig{display:flex;align-items:center;gap:10px;padding:4px 0}
+.dig b{font-size:12.2px;width:92px}
+.dig code{color:#134d53;font-size:12.2px;letter-spacing:.13px}
+.slices{display:flex;gap:5px;margin-top:8px}
+.slice{background:#e7f2f0;flex:1;border-radius:4px;color:#0f6a56;text-align:center;padding:8px 0;font-size:12.3px}
+.slice.fill{background:#e9f1fb;color:#285789}
+.slice b{font-family:Menlo;display:block;font-weight:600}
+footer{position:absolute;bottom:11mm;left:15mm;right:15mm;padding-top:11px;border-top:1px solid var(--line);font-size:11.5px}
+footer span{overflow-wrap:anywhere;max-width:88%}
+footer strong{color:var(--green)}
+@media print{body{background:white}.page{margin:0;box-shadow:none}}
+</style>
+<body>
+<section class="page">
+  <div class="mast"><div><em>TR</em> TAVERN <span>/</span> 用例覆盖</div><div>$stamp</div></div>
+  <h1>储存模块覆盖率 $disk_rate</h1>
+  <div class="intro">本次检查包含 $packages 个 Go 包，执行 $top 个顶层用例和 $sub 个子用例，跳过 $skipped 个用例。bucket 有 $disk_passed 个用例及子用例通过。</div>
+  <div class="metrics">
+    <div class="metric"><b>$passed / $total_tests</b><span>及用例试通过</span></div>
+    <div class="metric"><b>$rate</b><span>函数覆盖率</span></div>
+    <div class="metric"><b>$disk_rate</b><span>Storage 模块覆盖率</span></div>
+  </div>
+  <h2>关键覆盖情况</h2>
+  <table>
+    <thead><tr><th>包名</th><th>通过数</th><th>覆盖语句 / 总数</th><th>覆盖率</th></tr></thead>
+    <tbody>$package_rows</tbody>
+  </table>
+  <p class="small">bucket 共有 $disk_total 条可执行语句，覆盖 $disk_covered 条。各包的完整结果和耗时见 <code>test-summary.md</code>。</p>
+  <h2>bucket 关键函数</h2>
+  <table>
+    <thead><tr><th>函数名</th><th>覆盖率</th><th>函数名</th><th>覆盖率</th></tr></thead>
+    <tbody>$function_rows</tbody>
+  </table>
+  <aside><b>两种测试方案 覆盖率</b>按覆盖率文件的全部语句统计，已覆盖 $covered / $statements 条，覆盖率为 $rate。<br/><code>go tool cover -func</code> 按函数汇总，结果为 $func_rate。包级初始化等函数以外的语句可能造成差异。</aside>
+  <p class="small">完整执行 <code>go test -count=1 -json -coverprofile=coverage.txt ./...</code>，耗时 $elapsed 秒。$packages_passed 个包通过，$packages_skipped 个包跳过。</p>
+  <footer><span>$platform</span><strong>01　/　03</strong></footer>
+</section>
+
+<section class="page">
+  <div class="mast"><div><em>TR</em> TAVERN <span>/</span> E2E校验</div><div>$stamp</div></div>
+  <h1>$files 个场景的文件内容均一致</h1>
+  <div class="intro">直连本地源站取得基准文件，读取磁盘桶中实际保存的分片，与客户端收到的正文逐字节比对并计算 SHA-256。关闭源站并重启 Tavern 后，$files 个场景均完整命中。</div>
+  <div class="metrics">
+    <div class="metric"><b>$physical_chunks</b><span>实际落盘分片</span></div>
+    <div class="metric"><b>$proxy_responses</b><span>代理 HTTP 响应</span></div>
+    <div class="metric"><b>0</b><span>内容或哈希不一致</span></div>
+  </div>
+  <h2>第一轮 · 文件与分片矩阵</h2>
+  <table class="matrix">
+    <thead><tr><th>分片大小</th><th>索引配置</th><th>文件场景</th><th>落盘分片</th><th>代理响应</th><th>结果</th></tr></thead>
+    <tbody>$matrix_rows</tbody>
+  </table>
+  <p class="small">异步组开启 <code>async_flush_chunk</code>。4 KiB 组验证 4,096 片与 4,097 片的位图边界。64 KiB 组另测 130 片乱序填充，跨过索引 63 / 64 和 127 / 128。</p>
+  <h2>缺片回填示例 · 512 KiB 分片</h2>
+  <p>文件大小为 $sparse_size 字节，先请求第 $seeded 片。随后完整 GET 仅回源补齐第 $filled 片，尾片长度为 $sparse_tail 字节。后续全量命中和离线重启读取都与源站一致。</p>
+  <div class="slices">$slices</div>
+  <aside><b>按相同字节区间核对 Range 响应</b>共收到 $ok 次 HTTP 200 和 $partial 次 HTTP 206。解析 $multipart 次多段响应的 MIME 正文后，得到 $response_parts 个数据区间。每段都核对实际长度和三端内容，多段请求还逐段校验 Content-Range。</aside>
+  <p class="small">还覆盖了 1 字节、分片边界前后 1 字节、整倍数、跨片、后缀、开放末端、末端截断、重叠区间和 16 路并发填充。实际回源共 $upstream_calls 次，每次都按源站返回的真实字节范围复算摘要。</p>
+  <footer><span>$platform</span><strong>02　/　03</strong></footer>
+</section>
+
+<section class="page">
+  <div class="mast"><div><em>TR</em> TAVERN <span>/</span> 文件分片验证</div><div>$stamp</div></div>
+  <h1>同一文件，$groups 种配置逐片反序回填</h1>
+  <div class="intro">第二轮固定使用 $sample_size 字节的文件，从最后一片向前发起独立的 Range 请求。每次比对直连源站的 HTTP 206 正文、实际回源数据、磁盘分片和客户端收到的 HTTP 206 正文。</div>
+  <h2>第二轮 · $scan_count 次逐片 SHA-256 比对全部一致</h2>
+  <table class="matrix">
+    <thead><tr><th>分片大小</th><th>索引配置</th><th>分片数</th><th>尾片字节</th><th>一致 / 总数</th><th>离线重启</th></tr></thead>
+    <tbody>$scan_rows</tbody>
+  </table>
+  <p class="small">每档都先写尾片，再按索引递减写到第 0 片。关停源站，重启缓存服务，再次完整 GET。各组返回相同内容，HTTP 状态均为 200。</p>
+  <h2>整文件 SHA-256 · 按分片编号从小到大拼接</h2>
+  <div class="box">$full_hashes</div>
+  <h2>独立尾片示例 · 512 KiB 分片，索引 $tail_index</h2>
+  <p>字节范围 $tail_start–$tail_end，共 $tail_bytes 字节。以下为该段内容的完整 SHA-256。</p>
+  <div class="box">$tail_hashes</div>
+  <p class="small">第二轮逐片样本独立于第一轮。两轮均使用本地 HTTP 源站、单个 native 磁盘桶与未压缩正文。测试未模拟进程崩溃、断电或硬件损坏。逐片详情见 <code>range-sha256.csv</code>。</p>
+  <footer><span>$platform</span><strong>03　/　03</strong></footer>
+</section>
+</body>
+</html>
