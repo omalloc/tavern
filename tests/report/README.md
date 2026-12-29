@@ -18,6 +18,16 @@ make test-report
 
 两轮都覆盖 Pebble 的 4、64、256、512、1,024 KiB 分片，另测 512 KiB 的 Pebble 异步刷写和 NutsDB。配置及用例在 [integrity.py](integrity.py) 的 `GROUPS` 和 `cases` 中。重启验证采用正常关闭，不模拟断电。
 
+## GitHub Actions
+
+向任意分支 push 或向 `main` 提交 PR 时，`build` 在 Go 测试通过后复用 `bin/tavern` 运行上述两轮完整性校验。push 的结果显示在 `build` 的 Actions Summary 中。PR 的结果显示在 `Go coverage report` 的 Actions Summary 中，紧接与 `main` 的覆盖率比较。两者都包含以下三组统计。
+
+- **存储模块**按 `storage/...` 和其中的 `storage/bucket/disk` 列出通过用例数（含子用例）和语句覆盖率。两轮独立进程校验不计入 Go 覆盖率。
+- **文件与分片**按配置汇总文件用例、落盘分片、代理响应、响应区间和实际回源次数。
+- **反序逐片回填**列出各组的回源次数、SHA-256 一致分片数、尾片大小和停源重启命中结果。
+
+校验失败会使 `build` 失败，摘要仍会列出失败项。下载 `test-report`，在 `bin/storage-report/` 下查看 `summary.md`、分组 JSON 和日志。全部校验通过后，该目录还包含 CSV 明细。
+
 ## 结果与排查
 
 每次生成独立的 `bin/test-report/YYYYMMDD-HHMMSS/`，终端会打印 `report.html` 和 ZIP 的路径。报告可离线打开，需要 PDF 时可在浏览器中选择“打印 → 另存为 PDF”。默认的 `make` 和 `make clean` 会清理 `bin/`，需留存时请先保存 ZIP。
