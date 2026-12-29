@@ -240,6 +240,7 @@ Caching
 | `make build` | 编译静态的 `bin/tavern` 服务端二进制 |
 | `make toolchain` | 编译 `bin/tq` 和 `bin/ttop` |
 | `make check` | 运行 `go vet` 与 `staticcheck` |
+| [`make test-report`](tests/report/README.md) | 自动启动独立的 Tavern，跑全仓覆盖率和磁盘分片完整性校验，输出 HTML 报告和 CSV 明细到 `bin/test-report/` |
 | `make generate` | 重新生成协议常量 |
 | `go test -count=1 -v ./storage/...` | 运行可独立执行的包测试 |
 | `go test -count=1 -v ./...` | 运行全部测试；集成测试需要先启动 Tavern |
