@@ -128,6 +128,21 @@ def archive(out):
     print(path)
 
 
+def run_integrity(binary, out):
+    failures = []
+    for phase in ("hash", "scan"):
+        (out / phase).mkdir()
+        for name in GROUPS:
+            print(f"{phase}/{name}", end=" ", flush=True)
+            try:
+                run_group(binary, out / phase, name, phase == "scan")
+                print("OK")
+            except Exception as exc:
+                logging.getLogger(__name__).exception("FAIL %s/%s", phase, name)
+                failures.append(f"{phase}/{name}.json  {exc}")
+    return failures
+
+
 def main():
     os.chdir(ROOT)
     out = ROOT / "bin/test-report" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -148,16 +163,7 @@ def main():
         (out / "environment.json").write_text(json.dumps(info, ensure_ascii=False, indent=2))
         if go_tests(binary, work, out):
             failures.append("Go 测试失败，详见 test-summary.md 和 test-stderr.log")
-        for phase in ("hash", "scan"):
-            (out / phase).mkdir()
-            for name in GROUPS:
-                print(f"{phase}/{name}", end=" ", flush=True)
-                try:
-                    run_group(binary, out / phase, name, phase == "scan")
-                    print("OK")
-                except Exception as exc:
-                    logging.getLogger(__name__).exception("FAIL %s/%s", phase, name)
-                    failures.append(f"{phase}/{name}.json  {exc}")
+        failures.extend(run_integrity(binary, out))
     render(out, info, failures)
     print(out / "report.html")
     archive(out)

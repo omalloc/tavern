@@ -1,4 +1,4 @@
-"""Render a printable, self-contained HTML report from this run's evidence."""
+"""Summarize test results and render the printable HTML report."""
 
 import json
 from collections import Counter
@@ -26,7 +26,7 @@ def row(*cells):
     return "<tr>" + "".join(f"<td>{value}</td>" for value in cells) + "</tr>"
 
 
-def go_summary(out):
+def test_counts(out):
     packages, passed, tests = Counter(), Counter(), Counter()
     top = 0
     with (out / "test-results.json").open() as events:
@@ -44,6 +44,10 @@ def go_summary(out):
                 if action == "pass":
                     passed[event["Package"].removeprefix(MODULE)] += 1
     check(tests["pass"] and packages["pass"], "no successful Go tests")
+    return packages, passed, tests, top
+
+
+def statement_counts(out):
     covered, total = Counter(), Counter()
     with (out / "coverage.txt").open() as profile:
         next(profile)
@@ -54,6 +58,12 @@ def go_summary(out):
             if int(hits):
                 covered[pkg] += int(n)
     check(total[DISK], "missing disk bucket coverage")
+    return covered, total
+
+
+def go_summary(out):
+    packages, passed, tests, top = test_counts(out)
+    covered, total = statement_counts(out)
     package_rows = []
     for pkg in PACKAGES:
         rate = 100 * covered[pkg] / total[pkg] if total[pkg] else 0
@@ -116,19 +126,35 @@ def digests(data, labels):
     return "".join(f'<div class="dig"><b>{label}</b><code>{data[key]}</code></div>' for key, label in labels)
 
 
-def integrity_summary(out):
-    matrix, steps, scans = export(out)
+def group_label(m):
+    size = m["slice_size_bytes"] // 1024
+    block = "1 MiB" if size == 1024 else f"{size} KiB"
+    backend = "NutsDB" if m["indexdb"] == "nutsdb" else "Pebble"
+    if m["async_flush_chunk"]:
+        backend += " · 异步"
+    return block, backend
+
+
+def integrity_totals(matrix, steps, scans):
     counts = {
         k: f"{sum(m[k] for m in matrix):,}"
         for k in ("files", "physical_chunks", "proxy_responses", "response_parts", "upstream_calls")
     }
+    return dict(
+        **counts,
+        groups=len(scans),
+        ok=sum(s["code"] == 200 for s in steps),
+        partial=sum(s["code"] == 206 for s in steps),
+        multipart=sum(len(s["parts"]) > 1 for s in steps),
+        scan_count=f"{sum(s['requests'] for s in scans.values()):,}",
+    )
+
+
+def integrity_summary(out):
+    matrix, steps, scans = export(out)
     matrix_rows, scan_rows = [], []
     for m in matrix:
-        size = m["slice_size_bytes"] // 1024
-        block = "1 MiB" if size == 1024 else f"{size} KiB"
-        backend = "NutsDB" if m["indexdb"] == "nutsdb" else "Pebble"
-        if m["async_flush_chunk"]:
-            backend += " · 异步"
+        block, backend = group_label(m)
         matrix_rows.append(
             row(block, backend, m["files"], f"{m['physical_chunks']:,}", m["proxy_responses"], "通过")
         )
@@ -151,20 +177,15 @@ def integrity_summary(out):
     sample = scans["p512"]
     tail = sample["chunks"][-1]
     return dict(
-        **counts,
+        **integrity_totals(matrix, steps, scans),
         matrix_rows="".join(matrix_rows),
         scan_rows="".join(scan_rows),
-        groups=len(scans),
-        ok=sum(s["code"] == 200 for s in steps),
-        partial=sum(s["code"] == 206 for s in steps),
-        multipart=sum(len(s["parts"]) > 1 for s in steps),
         sparse_size=f"{sparse['size']:,}",
         sparse_tail=f"{sparse['chunks'][-1]['bytes']:,}",
         slices=slices,
         seeded="、".join(map(str, seeded)),
         filled="、".join(map(str, filled)),
         sample_size=f"{sample['size']:,}",
-        scan_count=f"{sum(s['requests'] for s in scans.values()):,}",
         full_hashes=digests(
             sample,
             [

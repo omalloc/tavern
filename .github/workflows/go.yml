@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      go_test: ${{ steps.test.outcome }}
     steps:
     - uses: actions/checkout@v4
 
@@ -63,6 +65,14 @@ jobs:
       if: always() && hashFiles('coverage.txt') != ''
       run: go tool cover -html=coverage.txt -o coverage.html
 
+    - name: Verify storage integrity
+      if: ${{ !cancelled() && steps.test.outcome == 'success' }}
+      run: python3 -Bu tests/report/ci.py
+
+    - name: Summarize storage checks on push
+      if: ${{ !cancelled() && github.event_name == 'push' && hashFiles('bin/storage-report/summary.md') != '' }}
+      run: cat bin/storage-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+
     - name: Upload test report
       if: always()
       uses: actions/upload-artifact@v4
@@ -75,6 +85,7 @@ jobs:
           coverage.txt
           coverage.html
           tavern.log
+          bin/storage-report/
 
     - name: Upload coverage profile
       if: always() && hashFiles('coverage.txt') != ''
@@ -86,7 +97,8 @@ jobs:
 
   coverage:
     name: Go coverage report
-    if: github.event_name == 'pull_request'
+    # Use the Go profile and publish diagnostics even if the disk checks failed.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.build.outputs.go_test == 'success' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -100,7 +112,17 @@ jobs:
       with:
         skip-comment: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' }}
 
-    - name: Show coverage in job summary
+    - name: Download storage results
+      if: ${{ !cancelled() }}
+      uses: actions/download-artifact@v4
+      with:
+        name: test-report
+        path: test-report
+
+    - name: Show coverage and storage checks in job summary
+      if: ${{ !cancelled() }}
       env:
         REPORT: ${{ steps.report.outputs.coverage_report }}
-      run: printf '%s\n' "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+      run: |
+        printf '%s\n\n' "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+        cat test-report/bin/storage-report/summary.md >> "$GITHUB_STEP_SUMMARY"
