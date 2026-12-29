@@ -157,68 +157,11 @@ func (n *nativeStorage) PURGE(storeUrl string, typ storage.PurgeControl) error {
 	if n.closed.Load() {
 		return os.ErrClosed
 	}
-	// Directory prefix purge
 	if typ.Dir {
-		// For mark-expired on dir, skip sharedkv hits and fallback to full scan below.
 		if typ.MarkExpired {
 			return nil
 		}
-
-		// For directory purge, we prefer SharedKV inverted index when available:
-		// key schema: ix/<bucketID>/<storeUrl>
-		// value: object.IDHash bytes
-		ctx := context.Background()
-		processed := 0
-
-		for _, b := range n.Buckets() {
-			prefix := fmt.Sprintf("ix/%s/%s", b.ID(), storeUrl)
-			_ = n.sharedkv.IteratePrefix(ctx, []byte(prefix), func(key, val []byte) error {
-				// parse hash
-				var h object.IDHash
-				if len(val) >= object.IdHashSize {
-					copy(h[:], val[:object.IdHashSize])
-				} else {
-					// skip invalid record
-					return nil
-				}
-
-				if typ.Hard || !typ.MarkExpired {
-					if err := b.DiscardWithHash(ctx, h); err == nil {
-						processed++
-					}
-				}
-
-				// remove index mapping
-				_ = n.sharedkv.Delete(ctx, key)
-				return nil
-			})
-		}
-
-		// fallback: scan indexdb if no sharedkv hits, or to ensure completeness
-		if processed == 0 {
-			for _, b := range n.Buckets() {
-				_ = b.Iterate(ctx, func(md *object.Metadata) error {
-					if md == nil {
-						return nil
-					}
-					if strings.HasPrefix(md.ID.Path(), storeUrl) {
-						if typ.Hard || !typ.MarkExpired {
-							_ = b.DiscardWithMetadata(ctx, md)
-						} else {
-							md.ExpiresAt = time.Now().Add(-1).Unix()
-							_ = b.Store(ctx, md)
-						}
-						processed++
-					}
-					return nil
-				})
-			}
-		}
-
-		if processed == 0 {
-			return storage.ErrKeyNotFound
-		}
-		return nil
+		return purgeDirectory(n, storeUrl)
 	}
 
 	// Single object purge
@@ -245,6 +188,44 @@ func (n *nativeStorage) PURGE(storeUrl string, typ storage.PurgeControl) error {
 	md.ExpiresAt = time.Now().Add(-1).Unix()
 	// TODO: we should acquire a globalResourceLock before updating.
 	return bucket.Store(context.Background(), md)
+}
+
+func purgeDirectory(s storage.Storage, prefix string) error {
+	ctx := context.Background()
+	buckets := s.Buckets()
+	processed := 0
+	for _, b := range buckets {
+		ix := []byte("ix/" + b.ID() + "/" + prefix)
+		_ = s.SharedKV().IteratePrefix(ctx, ix, func(_, val []byte) error {
+			if len(val) < object.IdHashSize {
+				return nil
+			}
+			// Discard owns the index entry. A later Delete could erase a concurrent refill.
+			if err := b.DiscardWithHash(ctx, object.IDHash(val)); err == nil {
+				processed++
+			}
+			return nil
+		})
+	}
+	if processed != 0 {
+		return nil
+	}
+
+	// Buckets without a reverse index need a full scan.
+	for _, b := range buckets {
+		_ = b.Iterate(ctx, func(md *object.Metadata) error {
+			if md != nil && strings.HasPrefix(md.ID.Path(), prefix) {
+				if err := b.DiscardWithMetadata(ctx, md); err == nil {
+					processed++
+				}
+			}
+			return nil
+		})
+	}
+	if processed == 0 {
+		return storage.ErrKeyNotFound
+	}
+	return nil
 }
 
 func (n *nativeStorage) SharedKV() storage.SharedKV {
