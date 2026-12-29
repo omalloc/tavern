@@ -3,8 +3,17 @@
 import csv
 import json
 import math
+from dataclasses import dataclass
 
 from integrity import GROUPS, SAME_FILE, cases, check, fixture, sha
+
+
+@dataclass
+class Results:
+    matrix: list
+    steps: list
+    scans: dict
+    sparse: dict
 
 
 def verify(ref, row, *fields):
@@ -28,6 +37,27 @@ def verify_chunks(ref, chunks, block, *fields):
         verify(buf, chunk, "origin", "disk", *fields)
 
 
+def sparse_example(obj):
+    steps = obj["steps"]
+    seeded = [
+        int(s["phase"].removeprefix("seed-"))
+        for s in steps
+        if s["phase"].startswith("seed-") and s["phase"] != "seed-hit"
+    ]
+    missing = [c for c in obj["chunks"] if c["index"] not in seeded]
+    # Only the initial Range requests and the first full GET contact the origin.
+    count = next(s["upstream"] for s in steps if s["phase"] == "complete")
+    fetched = sorted((r["start"], r["end"]) for r in obj["upstream"][-count:])
+    expected = [(c["start"], c["end"]) for c in missing]
+    check(count == len(missing) and fetched == expected, "sparse GET did not fetch exactly the missing chunks")
+    return {
+        "size": obj["size"],
+        "tail": obj["chunks"][-1]["bytes"],
+        "seeded": seeded,
+        "filled": [c["index"] for c in missing],
+    }
+
+
 def write_csv(out, name, rows):
     with (out / (name + ".csv")).open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0])
@@ -37,7 +67,7 @@ def write_csv(out, name, rows):
 
 def export(out):
     files, chunks, parts, upstream, ranges = [], [], [], [], []
-    matrix, steps, scans = [], [], {}
+    matrix, steps, scans, sparse = [], [], {}, {}
     for group, (db, kib, asynchronous) in GROUPS.items():
         block = kib * 1024
         meta = {"group": group, "indexdb": db, "slice_size_bytes": block, "async_flush_chunk": asynchronous}
@@ -65,6 +95,8 @@ def export(out):
             ref = fixture(name, size)
             verify(ref, obj, "fixture", "origin", "disk", "first", "hit", "restart")
             verify_chunks(ref, obj["chunks"], block)
+            if name == "sparse":
+                sparse[group] = sparse_example(obj)
             common = {**meta, "case": name, "file_size": size}
             files.append(
                 dict(
@@ -138,4 +170,4 @@ def export(out):
     write_csv(
         out, "range-assembly-sha256", [{k: v for k, v in s.items() if k != "chunks"} for s in scans.values()]
     )
-    return matrix, steps, scans
+    return Results(matrix, steps, scans, sparse)

@@ -27,30 +27,9 @@ jobs:
         make build
         go build ./cmd/tbench ./cmd/tq ./tests/mockserver/...
 
-    - name: Run CacheServer
-      run: |
-        ./bin/tavern -c ./tests/config.test.yaml > tavern.log 2>&1 &
-        pid=$!
-        for _ in {1..30}; do
-          kill -0 "$pid" || break
-          if curl -fs --max-time 2 --unix-socket /tmp/tavern.sock http://localhost/healthz/readiness-probe; then
-            exit 0
-          fi
-          sleep 1
-        done
-        tail -50 tavern.log
-        exit 1
-
-    - name: Test
+    - name: Run Go tests
       id: test
-      shell: bash
-      run: |
-        trap 'echo "duration=$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
-        excluded=$(go list . ./api/defined/v1/{middleware,plugin,qs} ./cmd/{tbench,tq} \
-          ./pkg/e2e ./pkg/encoding/{cobr,json} ./tests/mockserver/...)
-        included=$(go list ./... | grep -Fvx "$excluded")
-        mapfile -t packages <<< "$included"
-        go test -count=1 -json -coverprofile=coverage.txt "${packages[@]}" > test-results.json 2> test-stderr.log
+      run: python3 -Bu tests/report/ci.py test
 
     - name: Summarize tests
       if: always()
@@ -58,20 +37,27 @@ jobs:
         TEST_OUTCOME: ${{ steps.test.outcome }}
         TEST_SECONDS: ${{ steps.test.outputs.duration }}
       run: |
-        python3 .github/scripts/test-report.py > test-summary.md
+        python3 -B tests/report/ci.py summary > test-summary.md
         cat test-summary.md >> "$GITHUB_STEP_SUMMARY"
 
     - name: Generate HTML coverage
       if: always() && hashFiles('coverage.txt') != ''
       run: go tool cover -html=coverage.txt -o coverage.html
 
+    - name: Test Markdown report generation
+      run: python3 -B -m unittest discover -s tests/report
+
     - name: Verify storage integrity
       if: ${{ !cancelled() && steps.test.outcome == 'success' }}
-      run: python3 -Bu tests/report/ci.py
+      run: python3 -Bu tests/report/ci.py storage
 
-    - name: Summarize storage checks on push
-      if: ${{ !cancelled() && github.event_name == 'push' && hashFiles('bin/storage-report/summary.md') != '' }}
-      run: cat bin/storage-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+    - name: Add storage checks to the test report
+      if: ${{ !cancelled() && hashFiles('bin/storage-report/summary.md') != '' }}
+      run: |
+        cat bin/storage-report/summary.md >> test-summary.md
+        if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+          cat bin/storage-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+        fi
 
     - name: Upload test report
       if: always()

@@ -1,16 +1,22 @@
 """Summarize test results and render the printable HTML report."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict, deque
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 from string import Template
 
-from export import export
 from integrity import check
 
 MODULE = "github.com/omalloc/tavern/"
 DISK = "storage/bucket/disk"
+FULL_HASHES = (
+    ("origin", "源站 GET"),
+    ("disk", "落盘拼接"),
+    ("response", "客户端拼接"),
+    ("offline", "离线重启 HIT"),
+)
 PACKAGES = [
     DISK,
     "server/middleware/multirange",
@@ -26,44 +32,80 @@ def row(*cells):
     return "<tr>" + "".join(f"<td>{value}</td>" for value in cells) + "</tr>"
 
 
-def test_counts(out):
-    packages, passed, tests = Counter(), Counter(), Counter()
+@dataclass
+class GoTests:
+    packages: dict
+    status: dict
+    failures: list
+    top: int
+
+    @property
+    def totals(self):
+        return sum(self.packages.values(), Counter())
+
+
+def read_tests(out):
+    """Collect package status, test counts and bounded diagnostic excerpts."""
+    packages = defaultdict(Counter)
+    status = {}
+    logs = defaultdict(lambda: deque(maxlen=40))
+    failures = []
     top = 0
-    with (out / "test-results.json").open() as events:
-        for line in events:
+    with (out / "test-results.json").open() as lines:
+        for line in lines:
             event = json.loads(line)
             action = event["Action"]
-            check(action not in ("fail", "build-fail"), "failed Go test in success report")
-            if action not in ("pass", "skip"):
-                continue
-            if not event.get("Test"):
-                packages[action] += 1
-            else:
-                tests[action] += 1
-                top += "/" not in event["Test"]
-                if action == "pass":
-                    passed[event["Package"].removeprefix(MODULE)] += 1
+            package = event.get("Package") or event.get("ImportPath", "go")
+            test = event.get("Test", "")
+            key = (package, test)
+            if action in ("output", "build-output"):
+                logs[key].append(event["Output"][-2000:])
+            elif action in ("pass", "skip", "fail", "build-fail"):
+                if test:
+                    packages[package][action] += 1
+                    top += "/" not in test
+                elif action != "build-fail":
+                    status[package] = (action, event.get("Elapsed", 0))
+                # A package failure usually repeats its test or compiler diagnostics.
+                detail = test or action == "build-fail" or not (
+                    event.get("FailedBuild") or packages[package]["fail"]
+                )
+                if action in ("fail", "build-fail") and detail and len(failures) < 20:
+                    failures.append((f"{package} {test}".strip(), "".join(logs[key])[-6000:]))
+                logs.pop(key, None)
+
+    return GoTests(packages, status, failures, top)
+
+
+def test_counts(out):
+    results = read_tests(out)
+    packages = Counter(action for action, _ in results.status.values())
+    tests = results.totals
+    check(not results.failures and not packages["fail"], "failed Go test in success report")
     check(tests["pass"] and packages["pass"], "no successful Go tests")
-    return packages, passed, tests, top
+    passed = Counter({pkg.removeprefix(MODULE): counts["pass"] for pkg, counts in results.packages.items()})
+    return packages, passed, tests, results.top
 
 
 def statement_counts(out):
     covered, total = Counter(), Counter()
-    with (out / "coverage.txt").open() as profile:
-        next(profile)
-        for line in profile:
-            location, n, hits = line.rsplit(maxsplit=2)
-            pkg = location.rpartition("/")[0].removeprefix(MODULE)
-            total[pkg] += int(n)
-            if int(hits):
-                covered[pkg] += int(n)
-    check(total[DISK], "missing disk bucket coverage")
+    profile = out / "coverage.txt"
+    if profile.exists():
+        with profile.open() as lines:
+            next(lines, None)  # mode
+            for line in lines:
+                location, n, hits = line.rsplit(maxsplit=2)
+                pkg = location.rpartition("/")[0].removeprefix(MODULE)
+                total[pkg] += int(n)
+                if int(hits):
+                    covered[pkg] += int(n)
     return covered, total
 
 
 def go_summary(out):
     packages, passed, tests, top = test_counts(out)
     covered, total = statement_counts(out)
+    check(total[DISK], "missing disk bucket coverage")
     package_rows = []
     for pkg in PACKAGES:
         rate = 100 * covered[pkg] / total[pkg] if total[pkg] else 0
@@ -135,66 +177,51 @@ def group_label(m):
     return block, backend
 
 
-def integrity_totals(matrix, steps, scans):
+def integrity_totals(results):
     counts = {
-        k: f"{sum(m[k] for m in matrix):,}"
+        k: f"{sum(m[k] for m in results.matrix):,}"
         for k in ("files", "physical_chunks", "proxy_responses", "response_parts", "upstream_calls")
     }
     return dict(
         **counts,
-        groups=len(scans),
-        ok=sum(s["code"] == 200 for s in steps),
-        partial=sum(s["code"] == 206 for s in steps),
-        multipart=sum(len(s["parts"]) > 1 for s in steps),
-        scan_count=f"{sum(s['requests'] for s in scans.values()):,}",
+        groups=len(results.scans),
+        ok=sum(s["code"] == 200 for s in results.steps),
+        partial=sum(s["code"] == 206 for s in results.steps),
+        multipart=sum(len(s["parts"]) > 1 for s in results.steps),
+        scan_count=f"{sum(s['requests'] for s in results.scans.values()):,}",
     )
 
 
-def integrity_summary(out):
-    matrix, steps, scans = export(out)
+def integrity_summary(results):
     matrix_rows, scan_rows = [], []
-    for m in matrix:
+    for m in results.matrix:
         block, backend = group_label(m)
         matrix_rows.append(
             row(block, backend, m["files"], f"{m['physical_chunks']:,}", m["proxy_responses"], "通过")
         )
-        chunks = scans[m["group"]]["chunks"]
+        chunks = results.scans[m["group"]]["chunks"]
         n = len(chunks)
         scan_rows.append(row(block, backend, f"{n:,}", f"{chunks[-1]['bytes']:,}", f"{n:,} / {n:,}", "HIT"))
 
-    files = json.loads((out / "hash/p512.json").read_text())["objects"]
-    sparse = next(o for o in files if o["case"] == "sparse")
-    seeded = [
-        int(r["phase"][5:])
-        for r in sparse["steps"]
-        if r["phase"].startswith("seed-") and r["phase"] != "seed-hit"
-    ]
-    filled = [c["index"] for c in sparse["chunks"] if c["index"] not in seeded]
+    sparse = results.sparse["p512"]
+    seeded, filled = sparse["seeded"], sparse["filled"]
     slices = "".join(
         f'<div class="slice {"fill" if i in filled else ""}"><b>#{i}</b>{"回填" if i in filled else "已缓存"}</div>'
-        for i in range(len(sparse["chunks"]))
+        for i in range(len(seeded) + len(filled))
     )
-    sample = scans["p512"]
+    sample = results.scans["p512"]
     tail = sample["chunks"][-1]
     return dict(
-        **integrity_totals(matrix, steps, scans),
+        **integrity_totals(results),
         matrix_rows="".join(matrix_rows),
         scan_rows="".join(scan_rows),
         sparse_size=f"{sparse['size']:,}",
-        sparse_tail=f"{sparse['chunks'][-1]['bytes']:,}",
+        sparse_tail=f"{sparse['tail']:,}",
         slices=slices,
         seeded="、".join(map(str, seeded)),
         filled="、".join(map(str, filled)),
         sample_size=f"{sample['size']:,}",
-        full_hashes=digests(
-            sample,
-            [
-                ("origin", "源站 GET"),
-                ("disk", "落盘拼接"),
-                ("response", "客户端拼接"),
-                ("offline", "离线重启 HIT"),
-            ],
-        ),
+        full_hashes=digests(sample, FULL_HASHES),
         tail_hashes=digests(tail, [("origin", "源站 206"), ("disk", "磁盘分片"), ("response", "客户端 206")]),
         tail_index=tail["index"],
         tail_start=f"{tail['start']:,}",
@@ -203,7 +230,7 @@ def integrity_summary(out):
     )
 
 
-def render(out, info, failures):
+def render(out, info, failures, results):
     template = Path(__file__).with_name("report.html").read_text()
     stamp = escape(f"{info['date']}　·　{info['revision']}")
     platform = escape(
@@ -229,6 +256,6 @@ def render(out, info, failures):
         )
     else:
         html = Template(template).substitute(
-            stamp=stamp, platform=platform, **go_summary(out), **integrity_summary(out)
+            stamp=stamp, platform=platform, **go_summary(out), **integrity_summary(results)
         )
     (out / "report.html").write_text(html)

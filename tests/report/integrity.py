@@ -589,3 +589,18 @@ def run_group(binary, out, name, descending):
             raise
         finally:
             (out / (name + ".json")).write_text(json.dumps(result, indent=1))
+
+
+def run_integrity(binary, out):
+    failures = []
+    for phase in ("hash", "scan"):
+        (out / phase).mkdir()
+        for name in GROUPS:
+            print(f"{phase}/{name}", end=" ", flush=True)
+            try:
+                run_group(binary, out / phase, name, phase == "scan")
+                print("OK")
+            except Exception as exc:
+                logging.getLogger(__name__).exception("FAIL %s/%s", phase, name)
+                failures.append(f"{phase}/{name}.json  {exc}")
+    return failures

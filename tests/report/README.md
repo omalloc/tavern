@@ -18,15 +18,30 @@ make test-report
 
 两轮都覆盖 Pebble 的 4、64、256、512、1,024 KiB 分片，另测 512 KiB 的 Pebble 异步刷写和 NutsDB。配置及用例在 [integrity.py](integrity.py) 的 `GROUPS` 和 `cases` 中。重启验证采用正常关闭，不模拟断电。
 
+## Markdown 报告
+
+本地运行 `make test-report` 后，用支持 GitHub Flavored Markdown 和 `<details>` 的编辑器预览输出目录中的 `test-summary.md`。在 GitHub Actions 中，下载 `test-report` 也能看到同名的完整报告。两者都通过 [summary.py](summary.py) 生成 Markdown。CI 按 [ci.py](ci.py) 中的 `EXCLUDED` 筛选包，本地测试覆盖全仓，因此包数和覆盖率可能不同。
+
+1. **Go test report** 默认显示测试状态、耗时、包数、用例及子用例统计和语句覆盖率。点击摘要展开分包表。失败摘录单独列出。
+2. **存储模块测试** 分别列出 `storage/...` 和其中的 `storage/bucket/disk` 的通过用例数及语句覆盖率。
+3. **文件切片与逐片回填测试** 展开两张配置表可查看文件用例、落盘分片、代理响应、回源次数、逐片校验数和停源重启命中结果。
+4. **文件与分片测试** 展示 512 KiB 分片的缺片回填示例、整文件 SHA-256 和一片随机样本的 SHA-256。每次从 Pebble 的 `p512` 反序回填结果中随机选一片展示，可用分片索引和字节范围在 `range-sha256.csv` 中核对。所有配置仍逐片校验。
+
 ## GitHub Actions
 
-向任意分支 push 或向 `main` 提交 PR 时，`build` 在 Go 测试通过后复用 `bin/tavern` 运行上述两轮完整性校验。push 的结果显示在 `build` 的 Actions Summary 中。PR 的结果显示在 `Go coverage report` 的 Actions Summary 中，紧接与 `main` 的覆盖率比较。两者都包含以下三组统计。
+[Go 工作流](../../.github/workflows/go.yml) 在仓库根目录执行 `make build` 后，通过 `python3 -Bu tests/report/ci.py` 分步运行测试。CI 和本地共用 [run.py](run.py) 的临时服务、就绪检查和 Go 测试命令。
 
-- **存储模块**按 `storage/...` 和其中的 `storage/bucket/disk` 列出通过用例数（含子用例）和语句覆盖率。两轮独立进程校验不计入 Go 覆盖率。
-- **文件与分片**按配置汇总文件用例、落盘分片、代理响应、响应区间和实际回源次数。
-- **反序逐片回填**列出各组的回源次数、SHA-256 一致分片数、尾片大小和停源重启命中结果。
+| 子命令 | 作用 |
+|---|---|
+| `test` | 筛选包，启动临时 Tavern，运行 Go 测试并保留退出码。写入 `test-results.json`、`test-stderr.log`、`coverage.txt` 和 `tavern.log`。 |
+| `summary` | 读取当前目录的 Go 测试结果和环境变量 `TEST_OUTCOME`、`TEST_SECONDS`，向标准输出写入 Markdown。即使上一步失败也会执行。 |
+| `storage` | Go 测试成功后复用 `bin/tavern`，执行两轮存储校验并生成 `bin/storage-report/summary.md`。 |
+
+Go 摘要显示在 `build` 的 Actions Summary 中。push 时存储校验紧随 Go 摘要，PR 时存储校验显示在 `Go coverage report` 中，紧接与 `main` 的覆盖率比较。工作流将两部分合并到 `test-summary.md` 后上传。
 
 校验失败会使 `build` 失败，摘要仍会列出失败项。下载 `test-report`，在 `bin/storage-report/` 下查看 `summary.md`、分组 JSON 和日志。全部校验通过后，该目录还包含 CSV 明细。
+
+在仓库根目录运行 `python3 -B -m unittest discover -s tests/report` 可单独检查报告生成逻辑，无需启动 Tavern。
 
 ## 结果与排查
 
@@ -36,7 +51,7 @@ make test-report
 |---|---|
 | `report.html` | 全仓覆盖率、文件与分片完整性校验的中文报告 |
 | `Tavern-validation.zip`、`SHA256SUMS` | 本次报告、明细、日志和校验清单 |
-| `test-summary.md`、`test-results.json`、`test-stderr.log` | 分包统计、Go 原始事件和诊断信息 |
+| `test-summary.md`、`test-results.json`、`test-stderr.log` | Markdown 测试报告、Go 原始事件和诊断信息 |
 | `coverage.html`、`coverage.txt`、`functions.txt` | 源码着色、语句覆盖和函数覆盖 |
 | `matrix.csv`、`full-file-sha256.csv`、`disk-chunk-sha256.csv` | 第一轮分组统计、整文件和物理分片摘要 |
 | `response-parts-sha256.csv`、`upstream-sha256.csv` | 第一轮响应区间和实际回源摘要 |

@@ -3,7 +3,6 @@
 import contextlib
 import http.server
 import json
-import logging
 import os
 import shutil
 import signal
@@ -15,8 +14,9 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from integrity import GROUPS, check, proxy, run_group, serve, sha
+from integrity import check, proxy, run_integrity, serve, sha
 from report import render
+from summary import go_markdown, summarize
 
 ROOT = Path(__file__).resolve().parents[2]
 E2E_SOCKET = Path("/tmp/tavern.sock")
@@ -60,34 +60,33 @@ def test_server(binary, work, out):
                 E2E_SOCKET.unlink()
 
 
-def go_tests(binary, work, out):
+def run_go_tests(binary, work, out, packages):
     profile = out / "coverage.txt"
     with test_server(binary, work, out):
         start = time.monotonic()
         with (out / "test-results.json").open("w") as log, (out / "test-stderr.log").open("w") as err:
             tests = subprocess.run(
-                ["go", "test", "-count=1", "-json", f"-coverprofile={profile}", "./..."],
+                ["go", "test", "-count=1", "-json", f"-coverprofile={profile}", *packages],
                 stdout=log,
                 stderr=err,
                 check=False,
             )
         elapsed = time.monotonic() - start
+    return tests.returncode, elapsed
+
+
+def local_go_tests(binary, work, out):
+    code, elapsed = run_go_tests(binary, work, out, ["./..."])
     (out / "elapsed.txt").write_text(f"{elapsed:.2f}\n")
-    outcome = "failure" if tests.returncode else "success"
-    with (out / "test-summary.md").open("w") as summary:
-        subprocess.run(
-            [sys.executable, ROOT / ".github/scripts/test-report.py"],
-            cwd=out,
-            stdout=summary,
-            check=True,
-            env={**os.environ, "TEST_OUTCOME": outcome, "TEST_SECONDS": str(round(elapsed))},
-        )
+    outcome = "failure" if code else "success"
+    (out / "test-summary.md").write_text(go_markdown(out, outcome, round(elapsed)))
+    profile = out / "coverage.txt"
     print(f"go test {outcome} ({elapsed:.2f}s)")
     if profile.exists():
         subprocess.run(["go", "tool", "cover", f"-html={profile}", "-o", out / "coverage.html"], check=True)
         with (out / "functions.txt").open("w") as funcs:
             subprocess.run(["go", "tool", "cover", f"-func={profile}"], stdout=funcs, check=True)
-    return tests.returncode
+    return code
 
 
 def environment():
@@ -128,21 +127,6 @@ def archive(out):
     print(path)
 
 
-def run_integrity(binary, out):
-    failures = []
-    for phase in ("hash", "scan"):
-        (out / phase).mkdir()
-        for name in GROUPS:
-            print(f"{phase}/{name}", end=" ", flush=True)
-            try:
-                run_group(binary, out / phase, name, phase == "scan")
-                print("OK")
-            except Exception as exc:
-                logging.getLogger(__name__).exception("FAIL %s/%s", phase, name)
-                failures.append(f"{phase}/{name}.json  {exc}")
-    return failures
-
-
 def main():
     os.chdir(ROOT)
     out = ROOT / "bin/test-report" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -161,10 +145,17 @@ def main():
         )
         info["binary_sha256"] = sha(binary.read_bytes())
         (out / "environment.json").write_text(json.dumps(info, ensure_ascii=False, indent=2))
-        if go_tests(binary, work, out):
+        go_failed = local_go_tests(binary, work, out)
+        if go_failed:
             failures.append("Go 测试失败，详见 test-summary.md 和 test-stderr.log")
         failures.extend(run_integrity(binary, out))
-    render(out, info, failures)
+    results = None
+    if not go_failed:
+        markdown, results = summarize(out, out, failures)
+        with (out / "test-summary.md").open("a") as summary:
+            summary.write(markdown)
+    render(out, info, failures, results)
+    print(out / "test-summary.md")
     print(out / "report.html")
     archive(out)
     if failures:
