@@ -73,6 +73,7 @@ type diskBucket struct {
 	checkLimit       chan struct{}
 	paused           atomic.Bool
 	reclaiming       atomic.Bool
+	retryCounters    atomic.Bool
 	evictReplica     func(storage.Bucket, *object.ID) error
 	// Keep same-object index commits and counter updates ordered without blocking hits.
 	mutations [256]mutation
@@ -81,8 +82,9 @@ type diskBucket struct {
 // Consecutive fills of one object can merge against the last committed bitmap.
 type mutation struct {
 	sync.Mutex
-	key    object.IDHash
-	chunks bitmap.Bitmap
+	key     object.IDHash
+	chunks  bitmap.Bitmap
+	pending map[string]int // Unapplied domain deltas, allocated only on SharedKV errors.
 }
 
 func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
@@ -135,9 +137,7 @@ func openBucket(opt *storage.BucketConfig, sharedkv storage.SharedKV, replica bo
 		bucket.demoteLimit = rate.NewLimiter(rate.Limit(n), min(n, 32<<10))
 	}
 	bucket.evictionCtx, bucket.stopEviction = context.WithCancel(context.Background())
-	if !replica {
-		bucket.startEviction(diskPercent)
-	} else if opt.Type == storage.TypeHot {
+	if replica && opt.Type == storage.TypeHot {
 		total, err := volumeSize(opt.Path)
 		if err != nil {
 			_ = bucket.Close()
@@ -146,8 +146,10 @@ func openBucket(opt *storage.BucketConfig, sharedkv storage.SharedKV, replica bo
 		bucket.cache = newSegments(total)
 	}
 
-	// load lru
 	bucket.loadLRU()
+	if !replica {
+		bucket.startEviction(diskPercent)
+	}
 
 	return bucket, nil
 }
@@ -176,8 +178,22 @@ func (d *diskBucket) loadLRU() {
 			}
 		}()
 
-		// iterate all keys
-		_ = d.indexdb.Iterate(context.Background(), nil, func(key []byte, meta *object.Metadata) bool {
+		ctx := context.Background()
+		_ = d.indexdb.Iterate(ctx, nil, func(key []byte, meta *object.Metadata) bool {
+			if async && meta != nil {
+				// The iterator may still see a deleted or replaced object.
+				m := &d.mutations[meta.ID.Hash()[0]]
+				m.Lock()
+				defer m.Unlock()
+				var err error
+				meta, err = d.indexdb.Get(ctx, key)
+				if err != nil {
+					if !errors.Is(err, storage.ErrKeyNotFound) {
+						log.Context(ctx).Warnf("reload metadata %x: %v", key, err)
+					}
+					return true
+				}
+			}
 			if meta != nil {
 				mdCount.Add(1)
 				chunkCount.Add(int64(meta.Chunks.Count()))
@@ -189,7 +205,7 @@ func (d *diskBucket) loadLRU() {
 				}
 
 				// backfill inverted index for directory purge
-				_ = d.sharedkv.Set(context.Background(), []byte(fmt.Sprintf("ix/%s/%s", d.ID(), meta.ID.Key())), meta.ID.Bytes())
+				_ = d.sharedkv.Set(ctx, []byte("ix/"+d.ID()+"/"+meta.ID.Key()), meta.ID.Bytes())
 
 				counter.Incr(1)
 				blockCounter.Incr(int64(meta.Chunks.Count()))
@@ -197,6 +213,7 @@ func (d *diskBucket) loadLRU() {
 			return true
 		})
 
+		cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
 		stop <- struct{}{}
 	}
 
@@ -335,8 +352,12 @@ func (d *diskBucket) Remove(ctx context.Context, id *object.ID) error {
 		m.chunks = nil
 	}
 	removed = d.untrack(key)
-	if removed && parseErr == nil {
-		_, _ = d.sharedkv.Decr(ctx, []byte("if/domain/"+u.Host), 1)
+	if parseErr == nil {
+		if removed {
+			d.adjustDomain(m, u.Host, -1)
+		} else if m.pending != nil {
+			d.adjustDomain(m, u.Host, 0)
+		}
 	}
 	_ = d.sharedkv.Delete(ctx, ix)
 	return nil
@@ -392,8 +413,15 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 	cached := m.key == key && len(m.chunks) != 0
 	if cached {
 		meta.Chunks.Or(m.chunks)
-	} else if old, _ := d.indexdb.Get(ctx, id.Bytes()); old != nil && len(old.Chunks) != 0 {
-		meta.Chunks.Or(old.Chunks)
+	} else {
+		old, err := d.indexdb.Get(ctx, id.Bytes())
+		if err != nil && !errors.Is(err, storage.ErrKeyNotFound) {
+			elapsed = time.Since(start)
+			return err
+		}
+		if err == nil && old != nil && len(old.Chunks) != 0 {
+			meta.Chunks.Or(old.Chunks)
+		}
 	}
 	stored := meta
 	if filtered != nil {
@@ -749,6 +777,7 @@ func (d *diskBucket) Close() error {
 	d.cooldowns = nil
 	d.promMu.Unlock()
 	d.workers.Wait()
+	d.retryDomainCounts()
 	return d.writes.Close(d.indexdb.Close)
 }
 

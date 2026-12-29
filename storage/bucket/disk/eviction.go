@@ -60,17 +60,59 @@ func (d *diskBucket) track(meta *object.Metadata, demoted bool) bool {
 	d.promMu.Unlock()
 
 	// Startup replay, range fills and refreshes can all observe the same object.
-	if !added {
+	m := &d.mutations[key[0]]
+	if !added && m.pending == nil {
 		return false
 	}
 	if u, err := url.Parse(meta.ID.Path()); err == nil {
-		ctx := context.Background()
-		_, err = d.sharedkv.Incr(ctx, []byte("if/domain/"+u.Host), 1)
-		if err != nil && !errors.Is(err, storage.ErrSharedKVKeyNotFound) {
-			log.Context(ctx).Warnf("increment domain %s: %v", u.Host, err)
+		if added {
+			d.adjustDomain(m, u.Host, 1)
+		} else {
+			d.adjustDomain(m, u.Host, 0)
 		}
 	}
-	return true
+	return added
+}
+
+// Called under the object's mutation lock. Opposite transitions cancel even
+// when SharedKV is down, so removing an uncounted object cannot debit a peer.
+func (d *diskBucket) adjustDomain(m *mutation, host string, delta int) {
+	delta += m.pending[host]
+	ctx := context.Background()
+	var err error
+	if delta > 0 {
+		_, err = d.sharedkv.Incr(ctx, []byte("if/domain/"+host), uint32(delta))
+	} else if delta < 0 {
+		_, err = d.sharedkv.Decr(ctx, []byte("if/domain/"+host), uint32(-delta))
+	}
+	if err != nil && !errors.Is(err, storage.ErrSharedKVKeyNotFound) {
+		if m.pending == nil {
+			m.pending = make(map[string]int)
+		}
+		m.pending[host] = delta
+		d.retryCounters.Store(true)
+		log.Context(ctx).Warnf("adjust domain %s by %d: %v", host, delta, err)
+		return
+	}
+	delete(m.pending, host)
+	if len(m.pending) == 0 {
+		m.pending = nil
+	}
+}
+
+// An evicted object may never be written again. Reuse the disk sampling timer.
+func (d *diskBucket) retryDomainCounts() {
+	if !d.retryCounters.Swap(false) {
+		return
+	}
+	for i := range d.mutations {
+		m := &d.mutations[i]
+		m.Lock()
+		for host := range m.pending {
+			d.adjustDomain(m, host, 0)
+		}
+		m.Unlock()
+	}
 }
 
 func (d *diskBucket) untrack(key object.IDHash) bool {
@@ -126,6 +168,7 @@ func (d *diskBucket) startEviction(usage func(string) (float64, error)) {
 				return
 			case <-d.checkLimit:
 			case <-timer.C:
+				d.retryDomainCounts()
 				pressure = sample()
 				timer.Reset(checkInterval)
 			}
@@ -178,7 +221,20 @@ func (d *diskBucket) evictOne(key object.IDHash, pressure bool) error {
 	}
 	md, err := d.indexdb.Get(ctx, key[:])
 	if errors.Is(err, storage.ErrKeyNotFound) {
+		// A concurrent Remove may have committed Delete but still own the mark.
+		m := &d.mutations[key[0]]
+		if !m.TryLock() {
+			return nil
+		}
+		defer m.Unlock()
+		// A refill may have committed between the miss and TryLock.
+		if _, err = d.indexdb.Get(ctx, key[:]); !errors.Is(err, storage.ErrKeyNotFound) {
+			return err
+		}
 		d.untrack(key)
+		if m.key == key {
+			m.chunks = nil
+		}
 		return nil
 	}
 	if err != nil {
@@ -198,7 +254,7 @@ func (d *diskBucket) evictOne(key object.IDHash, pressure bool) error {
 	}
 	if migration != nil && (d.storeType == storage.TypeWarm || d.storeType == storage.TypeHot) {
 		if err := migration.Demote(ctx, md.ID, d); err == nil {
-			d.untrack(key)
+			// Migrate already discarded the source. A new fill may own the key now.
 			cacheMigrationTotal.WithLabelValues(d.ID(), "demote").Inc()
 			bucket.Evictions.WithLabelValues(d.ID(), "demote").Inc()
 			return nil
