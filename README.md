@@ -240,6 +240,7 @@ Caching
 | `make build` | Build the static `bin/tavern` server binary |
 | `make toolchain` | Build `bin/tq` and `bin/ttop` |
 | `make check` | Run `go vet` and `staticcheck` |
+| [`make test-report`](tests/report/README.md) | Start an isolated Tavern, run all Go tests and disk integrity checks, and export a standalone HTML report and CSV files to `bin/test-report/` |
 | `make generate` | Regenerate protocol constants |
 | `go test -count=1 -v ./storage/...` | Run a standalone package test suite |
 | `go test -count=1 -v ./...` | Run all tests; integration tests require a running Tavern instance |
