@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"io"
 	"os"
 	"sync"
 
@@ -19,7 +20,7 @@ var _ storage.SharedKV = (*noneSharedKV)(nil)
 type noneSharedKV struct {
 	db   *pebble.DB
 	gate lifecycle.Gate
-	// Pebble batches do not isolate concurrent updates to the same counter.
+	// Serialize each counter's read and write without blocking unrelated domains.
 	counters [256]sync.Mutex
 }
 
@@ -54,44 +55,14 @@ func (r *noneSharedKV) Set(_ context.Context, key []byte, val []byte) error {
 }
 
 func (r *noneSharedKV) Incr(_ context.Context, key []byte, delta uint32) (uint32, error) {
-	if !r.gate.Begin() {
-		return 0, os.ErrClosed
-	}
-	defer r.gate.End()
-	mu := &r.counters[byte(crc32.ChecksumIEEE(key))]
-	mu.Lock()
-	defer mu.Unlock()
-	batch := r.db.NewIndexedBatch()
-	defer func() { _ = batch.Close() }()
-
-	val, closer, err := batch.Get(key)
-	if err != nil {
-		// set zero
-		_ = err
-		val = make([]byte, 4)
-	} else {
-		defer func() { _ = closer.Close() }()
-	}
-
-	counter := binary.BigEndian.Uint32(val)
-
-	counter += delta
-
-	buf := make([]byte, 4)
-	binary.BigEndian.PutUint32(buf, counter)
-
-	if err1 := batch.Set(key, buf, pebble.NoSync); err1 != nil {
-		return 0, err1
-	}
-
-	if err1 := batch.Commit(pebble.NoSync); err1 != nil {
-		return 0, err1
-	}
-
-	return counter, nil
+	return r.addCounter(key, int64(delta))
 }
 
 func (r *noneSharedKV) Decr(_ context.Context, key []byte, delta uint32) (uint32, error) {
+	return r.addCounter(key, -int64(delta))
+}
+
+func (r *noneSharedKV) addCounter(key []byte, delta int64) (uint32, error) {
 	if !r.gate.Begin() {
 		return 0, os.ErrClosed
 	}
@@ -99,38 +70,18 @@ func (r *noneSharedKV) Decr(_ context.Context, key []byte, delta uint32) (uint32
 	mu := &r.counters[byte(crc32.ChecksumIEEE(key))]
 	mu.Lock()
 	defer mu.Unlock()
-	batch := r.db.NewIndexedBatch()
-	defer func() { _ = batch.Close() }()
 
-	val, closer, err := batch.Get(key)
-	if err != nil {
-		// set zero
-		_ = err
-		val = make([]byte, 4)
-	} else {
-		defer func() { _ = closer.Close() }()
+	current, err := r.readCounter(key)
+	if err != nil && !errors.Is(err, pebble.ErrNotFound) {
+		return 0, err
 	}
-
-	counter := binary.BigEndian.Uint32(val)
-
-	if counter > delta {
-		counter -= delta
-	} else {
-		counter = 0
+	next := uint32(max(0, int64(current)+delta))
+	var buf [4]byte
+	binary.BigEndian.PutUint32(buf[:], next)
+	if err := r.db.Set(key, buf[:], pebble.NoSync); err != nil {
+		return 0, err
 	}
-
-	buf := make([]byte, 4)
-	binary.BigEndian.PutUint32(buf, counter)
-
-	if err1 := batch.Set(key, buf, pebble.NoSync); err1 != nil {
-		return 0, err1
-	}
-
-	if err1 := batch.Commit(pebble.NoSync); err1 != nil {
-		return 0, err1
-	}
-
-	return counter, nil
+	return next, nil
 }
 
 func (r *noneSharedKV) GetCounter(_ context.Context, key []byte) (uint32, error) {
@@ -138,12 +89,19 @@ func (r *noneSharedKV) GetCounter(_ context.Context, key []byte) (uint32, error)
 		return 0, os.ErrClosed
 	}
 	defer r.gate.End()
+	return r.readCounter(key)
+}
+
+func (r *noneSharedKV) readCounter(key []byte) (uint32, error) {
 	val, closer, err := r.db.Get(key)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = closer.Close() }()
 
+	if len(val) != 4 {
+		return 0, io.ErrUnexpectedEOF
+	}
 	return binary.BigEndian.Uint32(val), nil
 }
 
