@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kelindar/bitmap"
 	"github.com/paulbellamy/ratecounter"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/time/rate"
@@ -39,6 +41,8 @@ const (
 	maxPromotionWidth      = 1 << 18
 	maxPromotionsPerBucket = 2
 	maxCooldownEntries     = 1 << 16
+	// Limit retained memory for sparse objects.
+	maxMutationWords = 64 // 4,096 chunks
 )
 
 type diskBucket struct {
@@ -70,6 +74,15 @@ type diskBucket struct {
 	paused           atomic.Bool
 	reclaiming       atomic.Bool
 	evictReplica     func(storage.Bucket, *object.ID) error
+	// Keep same-object index commits and counter updates ordered without blocking hits.
+	mutations [256]mutation
+}
+
+// Consecutive fills of one object can merge against the last committed bitmap.
+type mutation struct {
+	sync.Mutex
+	key    object.IDHash
+	chunks bitmap.Bitmap
 }
 
 func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
@@ -169,15 +182,10 @@ func (d *diskBucket) loadLRU() {
 				mdCount.Add(1)
 				chunkCount.Add(int64(meta.Chunks.Count()))
 				d.track(meta, false)
+				d.checkObjectLimit()
 				// Restore without evicting the entire former protected set at startup.
 				if s, ok := d.cache.(*segments); ok && s.overLimit() {
 					s.Get(meta.ID.Hash())
-				}
-
-				// store service domains
-				// TODO: add Debounce incr
-				if u, err1 := url.Parse(meta.ID.Path()); err1 == nil {
-					_, _ = d.sharedkv.Incr(context.Background(), []byte(fmt.Sprintf("if/domain/%s", u.Host)), 1)
 				}
 
 				// backfill inverted index for directory purge
@@ -246,14 +254,9 @@ func (d *diskBucket) discard(ctx context.Context, md *object.Metadata) error {
 	clog := log.Context(ctx)
 
 	// 先删除 db 中的数据, 避免被其他协程 HIT
-	start := time.Now()
-	if err := d.indexdb.Delete(ctx, md.ID.Bytes()); err != nil {
-		indexdbOperationDuration.With(prometheus.Labels{"op": "delete", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
+	if err := d.Remove(ctx, md.ID); err != nil {
 		return err
 	}
-	indexdbOperationDuration.With(prometheus.Labels{"op": "delete", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
-	d.untrack(md.ID.Hash())
-	cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
 
 	// 如果缓存为1级，则清除全部子缓存(vary)
 	if md.IsVary() && len(md.VirtualKey) > 0 {
@@ -275,13 +278,6 @@ func (d *diskBucket) discard(ctx context.Context, md *object.Metadata) error {
 			log.Context(ctx).Errorf("failed to remove cached slice file %s: %v", wpath, err)
 		}
 	})
-
-	// 删除目录倒排索引
-	_ = d.sharedkv.Delete(ctx, []byte(fmt.Sprintf("ix/%s/%s", d.ID(), md.ID.Key())))
-
-	if u, err1 := url.Parse(md.ID.Path()); err1 == nil {
-		_, _ = d.sharedkv.Decr(ctx, []byte(fmt.Sprintf("if/domain/%s", u.Host)), 1)
-	}
 
 	return nil
 }
@@ -314,10 +310,35 @@ func (d *diskBucket) Lookup(ctx context.Context, id *object.ID) (*object.Metadat
 
 // Remove implements storage.Bucket.
 func (d *diskBucket) Remove(ctx context.Context, id *object.ID) error {
-	if err := d.indexdb.Delete(ctx, id.Bytes()); err != nil {
+	key := id.Hash()
+	ix := []byte("ix/" + d.ID() + "/" + id.Key())
+	u, parseErr := url.Parse(id.Path())
+	m := &d.mutations[key[0]]
+	var elapsed time.Duration
+	var removed bool
+	m.Lock()
+	defer func() {
+		m.Unlock()
+		indexdbOperationDuration.WithLabelValues("delete", d.ID()).Observe(elapsed.Seconds())
+		if removed {
+			cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
+		}
+	}()
+
+	start := time.Now()
+	err := d.indexdb.Delete(ctx, id.Bytes())
+	elapsed = time.Since(start)
+	if err != nil {
 		return err
 	}
-	d.untrack(id.Hash())
+	if m.key == key {
+		m.chunks = nil
+	}
+	removed = d.untrack(key)
+	if removed && parseErr == nil {
+		_, _ = d.sharedkv.Decr(ctx, []byte("if/domain/"+u.Host), 1)
+	}
+	_ = d.sharedkv.Delete(ctx, ix)
 	return nil
 }
 
@@ -334,55 +355,68 @@ func (d *diskBucket) Store(ctx context.Context, meta *object.Metadata) error {
 		}()
 	}
 
-	start := time.Now()
-
 	// Allow metadata commits for chunks already written before the pause.
 	if d.paused.Load() && meta.Chunks.Count() == 0 {
 		return os.ErrClosed
 	}
 
-	// merge old chunks
-	oldmd, _ := d.indexdb.Get(ctx, meta.ID.Bytes())
-	if oldmd != nil {
-		oldmd.Chunks.Range(func(x uint32) {
-			meta.Chunks.Set(x)
-		})
-	}
-
 	// Readers may still share meta.Headers. Copy only if filtering is needed.
-	stored := meta
+	var filtered http.Header
 	for _, key := range [...]string{"X-Protocol", "X-Protocol-Cache", "X-Protocol-Request-Id"} {
 		if _, ok := meta.Headers[key]; !ok {
 			continue
 		}
-		if stored == meta {
-			snapshot := *meta
-			snapshot.Headers = meta.Headers.Clone()
-			stored = &snapshot
+		if filtered == nil {
+			filtered = meta.Headers.Clone()
 		}
-		stored.Headers.Del(key)
+		filtered.Del(key)
 	}
 
-	if err := d.indexdb.Set(ctx, meta.ID.Bytes(), stored); err != nil {
-		indexdbOperationDuration.With(prometheus.Labels{"op": "set", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
+	demoted := bucket.IsDemotion(ctx)
+	id := meta.ID
+	key := id.Hash()
+	m := &d.mutations[key[0]]
+	var elapsed time.Duration
+	var added bool
+	m.Lock()
+	defer func() {
+		m.Unlock()
+		indexdbOperationDuration.WithLabelValues("set", d.ID()).Observe(elapsed.Seconds())
+		if added {
+			cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
+			d.checkObjectLimit()
+		}
+	}()
+
+	start := time.Now()
+	cached := m.key == key && len(m.chunks) != 0
+	if cached {
+		meta.Chunks.Or(m.chunks)
+	} else if old, _ := d.indexdb.Get(ctx, id.Bytes()); old != nil && len(old.Chunks) != 0 {
+		meta.Chunks.Or(old.Chunks)
+	}
+	stored := meta
+	if filtered != nil {
+		snapshot := *meta
+		snapshot.Headers = filtered
+		stored = &snapshot
+	}
+	err := d.indexdb.Set(ctx, id.Bytes(), stored)
+	elapsed = time.Since(start)
+	if err != nil {
 		return err
 	}
-	indexdbOperationDuration.With(prometheus.Labels{"op": "set", "bucket": d.ID()}).Observe(time.Since(start).Seconds())
-
-	d.track(meta, bucket.IsDemotion(ctx))
-	cacheObjectsGauge.WithLabelValues(d.ID()).Set(float64(d.cache.Len()))
-
-	// 写入域名 counter
-	if u, err1 := url.Parse(meta.ID.Path()); err1 == nil {
-		if _, err1 = d.sharedkv.Incr(context.Background(), []byte(fmt.Sprintf("if/domain/%s", u.Host)), 1); err1 != nil {
-			log.Warnf("save kvstore domain %s failed", u.Host)
-		}
+	added = d.track(meta, demoted)
+	// The reverse index is immutable until removal. Retry failed writes on the next Store.
+	if !cached && d.sharedkv.Set(ctx, []byte("ix/"+d.ID()+"/"+id.Key()), id.Bytes()) != nil {
+		return nil
 	}
-	// 写入目录倒排索引
-	if err := d.sharedkv.Set(ctx, []byte(fmt.Sprintf("ix/%s/%s", d.ID(), meta.ID.Key())), meta.ID.Bytes()); err != nil {
-		// ignore sharedkv error to not affect main storage
-		_ = err
+	if len(meta.Chunks) > maxMutationWords {
+		m.chunks = nil
+		return nil
 	}
+	m.key = key
+	m.chunks = append(m.chunks[:0], meta.Chunks...)
 	return nil
 }
 
