@@ -3,6 +3,7 @@ package disk
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"testing"
 	"testing/synctest"
@@ -18,7 +19,9 @@ import (
 
 type evictionIndex struct {
 	storage.IndexDB
-	entries map[string]*object.Metadata
+	entries   map[string]*object.Metadata
+	setErr    error
+	deleteErr error
 }
 
 func (db *evictionIndex) Close() error { return nil }
@@ -32,7 +35,18 @@ func (db *evictionIndex) Get(_ context.Context, key []byte) (*object.Metadata, e
 }
 
 func (db *evictionIndex) Delete(_ context.Context, key []byte) error {
+	if db.deleteErr != nil {
+		return db.deleteErr
+	}
 	delete(db.entries, string(key))
+	return nil
+}
+
+func (db *evictionIndex) Set(_ context.Context, key []byte, md *object.Metadata) error {
+	if db.setErr != nil {
+		return db.setErr
+	}
+	db.entries[string(key)] = md.Clone()
 	return nil
 }
 
@@ -54,6 +68,7 @@ func evictionFixture(t *testing.T, n, limit int) (*diskBucket, *evictionIndex) {
 		db.entries[string(id.Bytes())] = md
 		d.track(md, false)
 	}
+	d.checkObjectLimit()
 	return d, db
 }
 
@@ -84,6 +99,7 @@ func TestDiskWatermarks(t *testing.T) {
 		time.Sleep(checkInterval)
 		synctest.Wait()
 		require.Len(t, db.entries, 38)
+		require.False(t, AcceptReplica(d))
 		require.NoFileExists(t, path)
 		samples <- reading{used: 82}
 		time.Sleep(100 * time.Millisecond)
@@ -93,6 +109,7 @@ func TestDiskWatermarks(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		synctest.Wait()
 		require.Len(t, db.entries, 6)
+		require.True(t, AcceptReplica(d))
 		samples <- reading{used: 95}
 		time.Sleep(checkInterval)
 		synctest.Wait()
@@ -123,7 +140,156 @@ func TestObjectLimitDrainsBacklog(t *testing.T) {
 	})
 }
 
-func (db *evictionIndex) Set(_ context.Context, key []byte, md *object.Metadata) error {
-	db.entries[string(key)] = md
+type retryIndexKV struct {
+	storage.SharedKV
+	writes int
+}
+
+func (kv *retryIndexKV) Set(context.Context, []byte, []byte) error {
+	kv.writes++
+	if kv.writes == 1 {
+		return io.ErrShortWrite
+	}
 	return nil
+}
+
+func TestStoreRetriesReverseIndex(t *testing.T) {
+	d, _ := evictionFixture(t, 0, 10)
+	kv := &retryIndexKV{SharedKV: d.sharedkv}
+	d.sharedkv = kv
+	id := object.NewID("https://example.org/retry")
+	for i := range uint32(3) {
+		md := &object.Metadata{ID: id}
+		md.Chunks.Set(i)
+		require.NoError(t, d.Store(t.Context(), md))
+		require.Equal(t, int(i)+1, md.Chunks.Count())
+	}
+	require.Equal(t, 2, kv.writes)
+}
+
+func TestStoreMergesOnlyCommittedChunks(t *testing.T) {
+	d, db := evictionFixture(t, 0, 10)
+	ctx := t.Context()
+	id := object.NewID("https://example.org/hot")
+	first := &object.Metadata{ID: id}
+	first.Chunks.Set(1)
+	require.NoError(t, d.Store(ctx, first))
+	first.Chunks.Set(2) // The caller can reuse its bitmap after Store.
+	db.setErr = io.ErrShortWrite
+	failed := &object.Metadata{ID: id}
+	failed.Chunks.Set(3)
+	require.ErrorIs(t, d.Store(ctx, failed), io.ErrShortWrite)
+	db.setErr = nil
+	next := &object.Metadata{ID: id}
+	next.Chunks.Set(4)
+	require.NoError(t, d.Store(ctx, next))
+	require.Equal(t, 2, next.Chunks.Count())
+	require.True(t, next.Chunks.Contains(1))
+	require.True(t, next.Chunks.Contains(4))
+}
+
+func TestMutationStripeFallback(t *testing.T) {
+	d, _ := evictionFixture(t, 0, 10)
+	var seen [256]*object.ID
+	var a, b *object.ID
+	for i := range len(seen) + 1 {
+		b = object.NewID(fmt.Sprintf("https://example.org/%d", i))
+		slot := b.Hash()[0]
+		if a = seen[slot]; a != nil {
+			break
+		}
+		seen[slot] = b
+	}
+	require.NotNil(t, a)
+	store := func(id *object.ID, index uint32) *object.Metadata {
+		t.Helper()
+		md := &object.Metadata{ID: id}
+		md.Chunks.Set(index)
+		require.NoError(t, d.Store(t.Context(), md))
+		return md
+	}
+	store(a, 0)
+	require.Equal(t, 1, store(b, 1).Chunks.Count())
+	require.True(t, store(a, 2).Chunks.Contains(0))
+	const tail = maxMutationWords * 64
+	store(a, tail)
+	merged := store(a, 3)
+	require.True(t, merged.Chunks.Contains(tail))
+	require.False(t, merged.Chunks.Contains(1))
+	require.Equal(t, 4, merged.Chunks.Count())
+}
+
+func TestEvictionFailures(t *testing.T) {
+	key := object.NewID("http://example.org/0").Hash()
+	t.Run("missing index entry", func(t *testing.T) {
+		d, db := evictionFixture(t, 1, 1)
+		delete(db.entries, string(key[:]))
+		require.NoError(t, d.evictOne(key, true))
+		require.Zero(t, d.Objects())
+	})
+	t.Run("catalog rejects eviction", func(t *testing.T) {
+		d, db := evictionFixture(t, 1, 1)
+		d.evictReplica = func(storage.Bucket, *object.ID) error { return io.ErrClosedPipe }
+		require.ErrorIs(t, d.evictBatch(true), io.ErrClosedPipe)
+		require.EqualValues(t, 1, d.Objects())
+		require.Len(t, db.entries, 1)
+	})
+	t.Run("index delete fails", func(t *testing.T) {
+		d, db := evictionFixture(t, 1, 1)
+		db.deleteErr = os.ErrPermission
+		require.ErrorIs(t, d.evictOne(key, true), os.ErrPermission)
+		require.EqualValues(t, 1, d.Objects())
+		require.Len(t, db.entries, 1)
+	})
+}
+
+type failingDemotion struct {
+	storage.Migration
+	allowed bool
+	calls   int
+}
+
+var _ storage.DemotionPolicy = (*failingDemotion)(nil)
+var _ storage.Migration = (*failingDemotion)(nil)
+
+func (m *failingDemotion) AllowDemotion(*object.Metadata, storage.Bucket) bool { return m.allowed }
+func (m *failingDemotion) Demote(context.Context, *object.ID, storage.Bucket) error {
+	m.calls++
+	return io.ErrShortWrite
+}
+
+func TestEvictionDemotionFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed bool
+		cancel  bool
+		calls   int
+	}{
+		{"policy denies demotion", false, false, 0},
+		{"demotion fails", true, false, 1},
+		{"shutdown cancels demotion", true, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, db := evictionFixture(t, 1, 1)
+			d.storeType = storage.TypeWarm
+			m := &failingDemotion{allowed: tc.allowed}
+			d.migration = m
+			if tc.cancel {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				d.evictionCtx = ctx
+			}
+			err := d.evictOne(object.NewID("http://example.org/0").Hash(), true)
+			require.Equal(t, tc.calls, m.calls)
+			if tc.cancel {
+				require.ErrorIs(t, err, context.Canceled)
+				require.EqualValues(t, 1, d.Objects())
+				require.Len(t, db.entries, 1)
+				return
+			}
+			require.NoError(t, err)
+			require.Empty(t, db.entries)
+			require.Zero(t, d.Objects())
+		})
+	}
 }

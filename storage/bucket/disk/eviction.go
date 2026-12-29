@@ -3,6 +3,7 @@ package disk
 import (
 	"context"
 	"errors"
+	"net/url"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
@@ -36,15 +37,17 @@ func diskPercent(path string) (float64, error) {
 	return usage.UsedPercent, nil
 }
 
-func (d *diskBucket) track(meta *object.Metadata, demoted bool) {
+func (d *diskBucket) track(meta *object.Metadata, demoted bool) bool {
 	key := meta.ID.Hash()
+	var added bool
 	d.promMu.Lock()
 	switch cache := d.cache.(type) {
 	case *segments:
-		cache.track(meta)
+		added = cache.track(meta)
 	case *frequencyIndex:
 		if !cache.Has(key) {
 			cache.Set(key, storage.NewMark(meta.LastRefUnix, meta.Refs))
+			added = true
 		}
 	}
 	if demoted && d.cooldowns != nil {
@@ -55,16 +58,28 @@ func (d *diskBucket) track(meta *object.Metadata, demoted bool) {
 		d.cooldowns.Set(key, time.Now().Add(d.opt.Migration.Promote.Cooldown))
 	}
 	d.promMu.Unlock()
-	d.checkObjectLimit()
+
+	// Startup replay, range fills and refreshes can all observe the same object.
+	if !added {
+		return false
+	}
+	if u, err := url.Parse(meta.ID.Path()); err == nil {
+		ctx := context.Background()
+		_, err = d.sharedkv.Incr(ctx, []byte("if/domain/"+u.Host), 1)
+		if err != nil && !errors.Is(err, storage.ErrSharedKVKeyNotFound) {
+			log.Context(ctx).Warnf("increment domain %s: %v", u.Host, err)
+		}
+	}
+	return true
 }
 
-func (d *diskBucket) untrack(key object.IDHash) {
+func (d *diskBucket) untrack(key object.IDHash) bool {
 	d.promMu.Lock()
 	defer d.promMu.Unlock()
-	d.cache.Remove(key)
 	if d.cooldowns != nil {
 		d.cooldowns.Remove(key)
 	}
+	return d.cache.Remove(key)
 }
 
 func (d *diskBucket) checkObjectLimit() {

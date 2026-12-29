@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"os"
+	"sync"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/omalloc/tavern/api/defined/v1/storage"
@@ -17,6 +19,8 @@ var _ storage.SharedKV = (*noneSharedKV)(nil)
 type noneSharedKV struct {
 	db   *pebble.DB
 	gate lifecycle.Gate
+	// Pebble batches do not isolate concurrent updates to the same counter.
+	counters [256]sync.Mutex
 }
 
 func (r *noneSharedKV) Close() error {
@@ -54,6 +58,9 @@ func (r *noneSharedKV) Incr(_ context.Context, key []byte, delta uint32) (uint32
 		return 0, os.ErrClosed
 	}
 	defer r.gate.End()
+	mu := &r.counters[byte(crc32.ChecksumIEEE(key))]
+	mu.Lock()
+	defer mu.Unlock()
 	batch := r.db.NewIndexedBatch()
 	defer func() { _ = batch.Close() }()
 
@@ -89,6 +96,9 @@ func (r *noneSharedKV) Decr(_ context.Context, key []byte, delta uint32) (uint32
 		return 0, os.ErrClosed
 	}
 	defer r.gate.End()
+	mu := &r.counters[byte(crc32.ChecksumIEEE(key))]
+	mu.Lock()
+	defer mu.Unlock()
 	batch := r.db.NewIndexedBatch()
 	defer func() { _ = batch.Close() }()
 

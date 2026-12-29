@@ -44,7 +44,7 @@ func newSegments(total uint64) *segments {
 	return &segments{entries: make(map[object.IDHash]*list.Element[*resident]), windowLimit: total / 4, protectedLimit: total / 5 * 3}
 }
 
-func (s *segments) track(md *object.Metadata) {
+func (s *segments) track(md *object.Metadata) bool {
 	key := md.ID.Hash()
 	size := uint64(md.Chunks.Count()) * md.BlockSize
 	if md.BlockSize != 0 && md.Size%md.BlockSize != 0 && md.Chunks.Contains(uint32(md.Size/md.BlockSize)) {
@@ -53,11 +53,12 @@ func (s *segments) track(md *object.Metadata) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.entries[key] != nil {
-		return
+		return false
 	}
 	r := &resident{key: key, bytes: size, mark: storage.NewMark(md.LastRefUnix, md.Refs)}
 	s.entries[key] = s.window.PushBack(r)
 	s.windowBytes += size
+	return true
 }
 
 // Reuse promotes an entry. Previously popular entries age out in recency order.

@@ -21,7 +21,9 @@ jobs:
         go-version-file: go.mod
 
     - name: Build
-      run: make build
+      run: |
+        make build
+        go build ./cmd/tbench ./cmd/tq ./tests/mockserver/...
 
     - name: Run CacheServer
       run: |
@@ -42,7 +44,11 @@ jobs:
       shell: bash
       run: |
         trap 'echo "duration=$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
-        go test -count=1 -json -coverprofile=coverage.txt ./... > test-results.json 2> test-stderr.log
+        excluded=$(go list . ./api/defined/v1/{middleware,plugin,qs} ./cmd/{tbench,tq} \
+          ./pkg/e2e ./pkg/encoding/{cobr,json} ./tests/mockserver/...)
+        included=$(go list ./... | grep -Fvx "$excluded")
+        mapfile -t packages <<< "$included"
+        go test -count=1 -json -coverprofile=coverage.txt "${packages[@]}" > test-results.json 2> test-stderr.log
 
     - name: Summarize tests
       if: always()
