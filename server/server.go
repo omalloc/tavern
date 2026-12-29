@@ -305,6 +305,7 @@ func (s *HTTPServer) buildHandler(tripper http.RoundTripper) http.HandlerFunc {
 
 				clog.Errorf("failed to copy response body to client: [%s] %s %s sent=%d want=%s err=%s", req.Proto, req.Method, req.URL.Path, sent, want, err)
 				_metricRequestUnexpectedClosedTotal.WithLabelValues(req.Proto, req.Method).Inc()
+				_metricRequestCodeCounterTotal.Inc(req.Proto, "499")
 				return
 			}
 
