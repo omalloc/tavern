@@ -1,6 +1,7 @@
 package nutsdb
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/nutsdb/nutsdb"
@@ -110,6 +111,9 @@ func (n *NutsDB) Get(ctx context.Context, key []byte) (*object.Metadata, error) 
 		}
 		return nil
 	}); err != nil {
+		if nutsdb.IsKeyNotFound(err) {
+			return nil, storage.ErrKeyNotFound
+		}
 		return nil, err
 	}
 	return &meta, nil
@@ -117,54 +121,55 @@ func (n *NutsDB) Get(ctx context.Context, key []byte) (*object.Metadata, error) 
 
 // Iterate implements [storage.IndexDB].
 func (n *NutsDB) Iterate(ctx context.Context, prefix []byte, f storage.IterateFunc) error {
-	tx, err := n.db.Begin(false)
-	if err != nil {
-		return err
+	// Callbacks may acquire a bucket lock or write to this DB. Release NutsDB's
+	// read transaction before invoking them, keeping only one page in memory.
+	type entry struct {
+		key []byte
+		md  *object.Metadata
 	}
-
-	iterator := nutsdb.NewIterator(tx, n.bucket, nutsdb.IteratorOptions{Reverse: false})
-	if iterator == nil {
-		return tx.Commit()
-	}
-
-	load := func(key, val []byte) error {
-		meta := &object.Metadata{}
-		if err = n.codec.Unmarshal(val, meta); err != nil {
+	page := make([]entry, 0, 128)
+	start := prefix
+	for {
+		page = page[:0]
+		var next []byte
+		err := n.db.View(func(tx *nutsdb.Tx) error {
+			it := nutsdb.NewIterator(tx, n.bucket, nutsdb.IteratorOptions{})
+			if it == nil {
+				return nil
+			}
+			defer it.Release()
+			if len(start) != 0 {
+				it.Seek(start)
+			}
+			for ; it.Valid() && bytes.HasPrefix(it.Key(), prefix); it.Next() {
+				if len(page) == cap(page) {
+					next = bytes.Clone(it.Key())
+					break
+				}
+				buf, err := it.Value()
+				if err != nil {
+					continue
+				}
+				md := &object.Metadata{}
+				if n.codec.Unmarshal(buf, md) == nil {
+					page = append(page, entry{bytes.Clone(it.Key()), md})
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			return err
 		}
-		f(key, meta)
-		return nil
-	}
-
-	if len(prefix) == 0 {
-		for iterator.Valid(); iterator.Next(); {
-			buf, err := iterator.Value()
-			if err != nil {
-				_ = err
-				continue
-			}
-
-			if err := load(iterator.Key(), buf); err != nil {
-				_ = err
-				continue
+		for _, e := range page {
+			if !f(e.key, e.md) {
+				return nil
 			}
 		}
-		return tx.Commit()
-	}
-
-	for iterator.Seek(prefix); iterator.Valid(); iterator.Next() {
-		buf, err := iterator.Value()
-		if err != nil {
-			_ = err
-			continue
+		if next == nil {
+			return nil
 		}
-
-		if err := load(iterator.Key(), buf); err != nil {
-			continue
-		}
+		start = next
 	}
-
-	return tx.Commit()
 }
 
 // Set implements [storage.IndexDB].
