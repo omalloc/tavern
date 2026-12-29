@@ -20,6 +20,7 @@ import (
 type evictionIndex struct {
 	storage.IndexDB
 	entries   map[string]*object.Metadata
+	getErr    error
 	setErr    error
 	deleteErr error
 }
@@ -27,6 +28,10 @@ type evictionIndex struct {
 func (db *evictionIndex) Close() error { return nil }
 
 func (db *evictionIndex) Get(_ context.Context, key []byte) (*object.Metadata, error) {
+	if err := db.getErr; err != nil {
+		db.getErr = nil
+		return nil, err
+	}
 	md, ok := db.entries[string(key)]
 	if !ok {
 		return nil, storage.ErrKeyNotFound
@@ -227,6 +232,12 @@ func TestEvictionFailures(t *testing.T) {
 		require.NoError(t, d.evictOne(key, true))
 		require.Zero(t, d.Objects())
 	})
+	t.Run("refilled after a miss", func(t *testing.T) {
+		d, db := evictionFixture(t, 1, 1)
+		db.getErr = storage.ErrKeyNotFound
+		require.NoError(t, d.evictOne(key, true))
+		require.EqualValues(t, 1, d.Objects())
+	})
 	t.Run("catalog rejects eviction", func(t *testing.T) {
 		d, db := evictionFixture(t, 1, 1)
 		d.evictReplica = func(storage.Bucket, *object.ID) error { return io.ErrClosedPipe }
@@ -292,4 +303,23 @@ func TestEvictionDemotionFallback(t *testing.T) {
 			require.Zero(t, d.Objects())
 		})
 	}
+}
+
+func TestStorePreservesChunksOnIndexReadError(t *testing.T) {
+	d, db := evictionFixture(t, 0, 10)
+	id := object.NewID("https://example.org/large")
+	const tail = maxMutationWords * 64 // Force a read instead of a bitmap cache hit.
+	first := &object.Metadata{ID: id}
+	first.Chunks.Set(tail)
+	require.NoError(t, d.Store(t.Context(), first))
+
+	next := &object.Metadata{ID: id}
+	next.Chunks.Set(0)
+	db.getErr = io.ErrUnexpectedEOF
+	require.ErrorIs(t, d.Store(t.Context(), next), io.ErrUnexpectedEOF)
+	stored := db.entries[string(id.Bytes())]
+	require.True(t, stored.Chunks.Contains(tail))
+	require.False(t, stored.Chunks.Contains(0))
+	require.NoError(t, d.Store(t.Context(), next))
+	require.True(t, next.Chunks.Contains(tail))
 }
