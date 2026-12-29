@@ -56,6 +56,10 @@ check:
 	@go vet ./...
 	@staticcheck ./...
 
+.PHONY: test-report
+test-report:
+	@python3 -Bu tests/report/run.py ${LDFLAGS}
+
 .PHONY: init
 init:
 	@go env -w GOPROXY=https://goproxy.cn,direct
