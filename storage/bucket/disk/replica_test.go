@@ -1,6 +1,8 @@
 package disk_test
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -96,4 +98,51 @@ func TestAsyncReloadCountsRefreshOnce(t *testing.T) {
 	n, err := kv.GetCounter(ctx, []byte("if/domain/example.org"))
 	require.NoError(t, err)
 	require.EqualValues(t, 1, n)
+}
+
+type pauseFirstRestore struct {
+	storage.SharedKV
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (kv *pauseFirstRestore) Set(ctx context.Context, key, val []byte) error {
+	if kv.entered != nil {
+		close(kv.entered)
+		<-kv.resume
+		kv.entered = nil
+	}
+	return kv.SharedKV.Set(ctx, key, val)
+}
+
+func TestAsyncReloadSkipsDiscardedObject(t *testing.T) {
+	ctx := t.Context()
+	cfg := testBucketConfig(t, storage.TypeWarm)
+	seed, err := disk.OpenReplica(cfg, sharedkv.NewEmpty())
+	require.NoError(t, err)
+	a, z := object.NewID("https://example.org/a"), object.NewID("https://example.org/z")
+	if bytes.Compare(a.Bytes(), z.Bytes()) > 0 {
+		a, z = z, a
+	}
+	for _, id := range []*object.ID{a, z} {
+		require.NoError(t, seed.Store(ctx, &object.Metadata{ID: id}))
+	}
+	require.NoError(t, seed.Close())
+
+	cfg.AsyncLoad = true
+	kv := &pauseFirstRestore{sharedkv.NewMemSharedKV(), make(chan struct{}), make(chan struct{})}
+	defer kv.Close()
+	b, err := disk.OpenReplica(cfg, kv)
+	require.NoError(t, err)
+	<-kv.entered // The iterator has a snapshot of both objects.
+	err = b.Discard(ctx, z)
+	close(kv.resume)
+	require.NoError(t, err)
+	require.NoError(t, b.Close()) // Wait for the snapshot to be exhausted.
+	require.EqualValues(t, 1, b.Objects())
+	n, err := kv.GetCounter(ctx, []byte("if/domain/example.org"))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	_, err = kv.Get(ctx, []byte("ix/"+b.ID()+"/"+z.Key()))
+	require.ErrorIs(t, err, storage.ErrKeyNotFound)
 }

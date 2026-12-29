@@ -31,8 +31,10 @@ func (m *MockMigration) Promote(ctx context.Context, id *object.ID, src storage.
 }
 
 func (m *MockMigration) Demote(ctx context.Context, id *object.ID, src storage.Bucket) error {
-	args := m.Called(ctx, id, src.ID())
-	return args.Error(0)
+	if err := m.Called(ctx, id, src.ID()).Error(0); err != nil {
+		return err
+	}
+	return src.Discard(ctx, id)
 }
 
 func TestMigration_Promote(t *testing.T) {
@@ -110,6 +112,7 @@ func TestMigration_Demote(t *testing.T) {
 
 	b, err := disk.New(cfg, shared)
 	assert.NoError(t, err)
+	defer shared.Close()
 	defer b.Close()
 
 	mockMig := new(MockMigration)
@@ -126,11 +129,8 @@ func TestMigration_Demote(t *testing.T) {
 		})
 	}
 
-	// Wait for demote ticker
-	time.Sleep(time.Second)
-
-	// Verify Demote was called
-	mockMig.AssertCalled(t, "Demote", mock.Anything, mock.Anything, mock.Anything)
+	require.Eventually(t, func() bool { return b.Objects() == 10 }, time.Second, time.Millisecond)
+	mockMig.AssertNumberOfCalls(t, "Demote", 1)
 }
 
 func requireChunk(t *testing.T, b storage.Bucket, id *object.ID, index uint32, want string) {
