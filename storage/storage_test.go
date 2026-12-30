@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	storagev1 "github.com/omalloc/tavern/api/defined/v1/storage"
 	"github.com/omalloc/tavern/api/defined/v1/storage/object"
@@ -69,6 +71,57 @@ func TestCloseSwitchesToEmptyBucket(t *testing.T) {
 			require.ErrorIs(t, s.SharedKV().Set(ctx, id.Bytes(), nil), os.ErrClosed)
 			require.NoError(t, s.Close())
 		})
+	}
+}
+
+func TestBucketWeightBounds(t *testing.T) {
+	for weight, want := range map[int]int{-1: 100, 0: 100, 1: 1, 1000: 1000, 1001: 1000} {
+		cfg := storagev1.BucketConfig{Weight: weight}
+		require.Equal(t, want, cfg.SelectionWeight(), "weight %d", weight)
+	}
+}
+
+func TestWeightedSelect(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var cfg conf.Storage
+	require.NoError(t, yaml.Unmarshal([]byte(`
+driver: native
+db_type: pebble
+db_path: .indexdb
+diraware: {enabled: false}
+buckets:
+  - path: cache1
+  - path: cache2
+    weight: 300
+  - path: inmemory
+    driver: memory
+    weight: 200
+  - path: mem2
+    driver: memory
+    weight: 400
+`), &cfg))
+	s, err := storage.New(&cfg, log.DefaultLogger)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	weights := map[string]int{"cache1": 100, "cache2": 300, "/": 200, "mem2": 400}
+	buckets := s.Buckets()
+	require.Len(t, buckets, len(weights))
+	for _, b := range buckets {
+		require.Equal(t, weights[b.ID()], b.Weight(), b.ID())
+	}
+
+	const samples = 10_000
+	counts := make(map[string]int)
+	for i := range samples {
+		id := object.NewID("http://example.com/" + strconv.Itoa(i))
+		b := s.Select(t.Context(), id)
+		require.NotNil(t, b)
+		require.Same(t, b, s.Select(t.Context(), id))
+		counts[b.ID()]++
+	}
+	for id, weight := range weights {
+		require.InDelta(t, float64(weight)/1000, float64(counts[id])/samples, 0.03, id)
 	}
 }
 

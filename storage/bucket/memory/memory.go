@@ -36,6 +36,7 @@ type entry struct {
 }
 
 type memoryBucket struct {
+	id        string
 	path      string
 	dbPath    string
 	driver    string
@@ -60,17 +61,22 @@ type memoryBucket struct {
 
 func New(opt *storage.BucketConfig, sharedkv storage.SharedKV) (storage.Bucket, error) {
 	mb := &memoryBucket{
+		id:        opt.Path,
 		path:      "/",
 		driver:    opt.Driver,
 		dbPath:    storage.TypeInMemory,
 		storeType: opt.Type,
-		weight:    100,
+		weight:    opt.SelectionWeight(),
 		sharedkv:  sharedkv,
 		// Evict synchronously before inserting, including chunks written before Store.
 		cache:    lru.New[object.IDHash, entry](0),
 		incoming: make(map[object.IDHash]struct{}),
 		limit:    opt.MaxObjectLimit,
 		maxSize:  opt.MaxSizeBytes,
+	}
+	// Keep the default ID while giving named buckets distinct positions on the ring.
+	if mb.id == "" || mb.id == "inmemory" {
+		mb.id = mb.path
 	}
 	if mb.maxSize == 0 {
 		mb.maxSize = 100 << 20
@@ -208,7 +214,7 @@ func (m *memoryBucket) HasBad() bool {
 
 // ID implements [storage.Bucket].
 func (m *memoryBucket) ID() string {
-	return m.path
+	return m.id
 }
 
 // Iterate implements [storage.Bucket].
